@@ -59,10 +59,9 @@ async function tempDataDir(prefix = "pactium-reference-test-") {
   return dir;
 }
 
-async function runPactiumWorker(script, env = {}) {
-  const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script], {
+async function runPactiumWorker(script, dataDir, workerId) {
+  const { stdout } = await execFileAsync(process.execPath, ["--input-type=module", "-e", script, "--", dataDir, String(workerId)], {
     cwd: repoRoot,
-    env: { ...process.env, ...env },
     maxBuffer: 1024 * 1024,
     timeout: 30000
   });
@@ -72,7 +71,8 @@ async function runPactiumWorker(script, env = {}) {
 function durableWorkerScript(body) {
   return `
     import { createPactium } from ${JSON.stringify(pactiumIndexUrl)};
-    const pactium = createPactium({ dataDir: process.env.PACTIUM_TEST_DATA_DIR });
+    const [, dataDir, workerId] = process.argv;
+    const pactium = createPactium({ dataDir });
     ${body}
   `;
 }
@@ -1116,7 +1116,6 @@ describe("Pactium reference-project algorithm coverage", () => {
     const workerCount = 6;
     const workspaceId = "cross-process-shared";
     const workerScript = durableWorkerScript(`
-      const workerId = process.env.PACTIUM_WORKER_ID;
       const envelope = await pactium.recordOperation({
         operationId: "reference.cross-process.unique",
         workspaceId: ${JSON.stringify(workspaceId)},
@@ -1138,10 +1137,7 @@ describe("Pactium reference-project algorithm coverage", () => {
     `);
 
     const results = await Promise.all(Array.from({ length: workerCount }, (_, index) =>
-      runPactiumWorker(workerScript, {
-        PACTIUM_TEST_DATA_DIR: dataDir,
-        PACTIUM_WORKER_ID: String(index)
-      })
+      runPactiumWorker(workerScript, dataDir, index)
     ));
     assert.equal(results.length, workerCount);
     assert.equal(results.every((result) => result.verified), true);
@@ -1182,7 +1178,6 @@ describe("Pactium reference-project algorithm coverage", () => {
     const workerCount = 8;
     const workspaceId = "cross-process-idempotency";
     const workerScript = durableWorkerScript(`
-      const workerId = process.env.PACTIUM_WORKER_ID;
       const envelope = await pactium.recordOperation({
         operationId: "reference.cross-process.same-idempotency",
         workspaceId: ${JSON.stringify(workspaceId)},
@@ -1203,10 +1198,7 @@ describe("Pactium reference-project algorithm coverage", () => {
     `);
 
     const results = await Promise.all(Array.from({ length: workerCount }, (_, index) =>
-      runPactiumWorker(workerScript, {
-        PACTIUM_TEST_DATA_DIR: dataDir,
-        PACTIUM_WORKER_ID: String(index)
-      })
+      runPactiumWorker(workerScript, dataDir, index)
     ));
     assert.equal(results.every((result) => result.verified), true);
     assert.equal(new Set(results.map((result) => result.envelopeId)).size, 1);

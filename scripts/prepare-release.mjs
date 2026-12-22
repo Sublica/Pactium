@@ -257,11 +257,7 @@ function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     cwd: root,
     stdio: options.capture ? "pipe" : "inherit",
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      ...(options.env || {})
-    }
+    encoding: "utf8"
   });
   if (result.status !== 0) {
     const output = options.capture ? `\n${result.stdout || ""}${result.stderr || ""}` : "";
@@ -348,12 +344,8 @@ async function main() {
     run("npm", ["run", "docs:sync-version"]);
     commands.push("npm run docs:sync-version");
     if (options.fixtures) {
-      run("npm", ["run", "verify:protocol:gates"], {
-        env: {
-          PACTIUM_UPDATE_FIXTURES: "1"
-        }
-      });
-      commands.push("PACTIUM_UPDATE_FIXTURES=1 npm run verify:protocol:gates");
+      run("npm", ["run", "verify:protocol:gates", "--", "--update-fixtures"]);
+      commands.push("npm run verify:protocol:gates -- --update-fixtures");
     }
     if (options.verify) {
       run("npm", ["run", "verify:release"]);

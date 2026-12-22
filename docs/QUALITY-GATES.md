@@ -84,10 +84,12 @@ Pressure tests must exercise exported APIs, not private helpers.
 `npm run verify:release` runs scaled pressure profiles suitable for every local and CI release-gate run. The same automation supports full release-count pressure profiles through:
 
 ```bash
-PACTIUM_FULL_PRESSURE=1 npm run verify:protocol:gates
+npm run verify:protocol:gates -- --full-pressure
 ```
 
 Full release-count profiles are supported for explicit release review. Scaled profiles keep the default release gate deterministic and routinely runnable while preserving the same public API paths and benchmark output shape.
+
+Use `--property-seed N` to replay a property run and `--pressure-progress` for progress output. `--update-fixtures` regenerates vectors and snapshots instead of running the checks and is disallowed in CI.
 
 Full release-count profiles:
 
@@ -119,7 +121,7 @@ That script must run, at minimum:
 - integration tests;
 - regression snapshots;
 - property tests;
-- public API pressure tests, using scaled counts by default and full counts when `PACTIUM_FULL_PRESSURE=1`;
+- public API pressure tests, using scaled counts by default and full counts with `--full-pressure`;
 - published-document version checks against `package.json`;
 - tool and skill surface checks against the current package tooling inventory;
 - stable-only publish source checks for both manual and release-triggered npm publishing;

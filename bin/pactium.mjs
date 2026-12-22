@@ -63,9 +63,9 @@ async function main() {
     return;
   }
   if (domain === "serve") {
-    const host = argValue(args, "--host", process.env.PACTIUM_HTTP_HOST || "127.0.0.1");
-    const port = Number(argValue(args, "--port", process.env.PACTIUM_HTTP_PORT || "7288"));
-    const maxBodyBytes = Number(argValue(args, "--max-body-bytes", process.env.PACTIUM_HTTP_MAX_BODY_BYTES || "1048576"));
+    const host = argValue(args, "--host", "127.0.0.1");
+    const port = Number(argValue(args, "--port", "7288"));
+    const maxBodyBytes = Number(argValue(args, "--max-body-bytes", "1048576"));
     const started = await startPactiumHttpServer({ dataDir, host, port, maxBodyBytes });
     printJson({
       protocol: started.protocol,

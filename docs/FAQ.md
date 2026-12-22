@@ -188,7 +188,7 @@ The Prolly Tree engine uses structural sharing and Content-Defined Chunking for 
 
 - Using the `scan()` and `prefix()` methods for range queries instead of full snapshots
 - Using `diff()` to compute changes between state roots with the shared-node diff API
-- Checking memory usage with the pressure profile: `PACTIUM_FULL_PRESSURE=1 npm run verify:protocol:gates`
+- Checking memory usage with the pressure profile: `npm run verify:protocol:gates -- --full-pressure`
 
 ### What trust policies does Pactium support?
 
@@ -227,4 +227,4 @@ No. The `maxProofLeafEntries` and `maxProofBytes` options are **size guards**, n
 
 The index engine uses content-addressed Prolly nodes with full path-copying mutations. `put`, `delete`, and `mutate` rewrite only the affected leaf path and necessary ancestors, while `diff()` skips equal subtree roots and handles non-aligned child ranges. The engine intentionally keeps Pactium's protocol-defined splitter and proof format rather than adopting Dolt's storage engine.
 
-For current throughput characteristics, run the pressure profile: `PACTIUM_FULL_PRESSURE=1 npm run verify:protocol:gates`.
+For current throughput characteristics, run the pressure profile: `npm run verify:protocol:gates -- --full-pressure`.

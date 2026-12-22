@@ -2,6 +2,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parseArgs } from "node:util";
 import {
   PACTIUM_PROTOCOL,
   PACTIUM_PROTOCOL_PROFILE,
@@ -215,8 +216,7 @@ function makePrng(seed) {
   };
 }
 
-async function runPropertyGates() {
-  const seed = Number(process.env.PACTIUM_PROPERTY_SEED || 20260619);
+async function runPropertyGates(seed) {
   const random = makePrng(seed);
   for (let run = 0; run < 50; run += 1) {
     const entries = Array.from({ length: 32 }, (_, index) => ({
@@ -241,8 +241,7 @@ async function runPropertyGates() {
   return { seed, runs: 50 };
 }
 
-async function runPressureGates() {
-  const full = process.env.PACTIUM_FULL_PRESSURE === "1";
+async function runPressureGates(full, progress) {
   const profiles = full
     ? {
         "api:operation-lifecycle": { operations: 10000 },
@@ -268,7 +267,7 @@ async function runPressureGates() {
       };
   const results = [];
   const progressInterval = full ? 1000 : 0;
-  const onProgress = full || process.env.PACTIUM_PRESSURE_PROGRESS === "1"
+  const onProgress = full || progress
     ? (event) => process.stderr.write(`${stable({ event: "pressure-progress", ...event })}`)
     : null;
   for (const [profile, options] of Object.entries(profiles)) {
@@ -327,6 +326,19 @@ async function assertNoLegacyResidue() {
 }
 
 async function main() {
+  const { values } = parseArgs({ options: {
+    "property-seed": { type: "string", default: "20260619" },
+    "full-pressure": { type: "boolean", default: false },
+    "pressure-progress": { type: "boolean" },
+    "update-fixtures": { type: "boolean" }
+  } });
+  const seed = Number(values["property-seed"]);
+  if (!values["property-seed"].trim() || !Number.isSafeInteger(seed)) throw new Error("--property-seed requires an integer.");
+  if (values["update-fixtures"] && [process.env.CI, process.env.GITHUB_ACTIONS].some(
+    (value) => /^(?:true|1|yes|on)$/iu.test(value?.trim() || "")
+  )) {
+    throw new Error("--update-fixtures is not allowed in CI.");
+  }
   await assertNoLegacyResidue();
   const rootExports = Object.keys(await import("../src/index.js"));
   for (const name of oldRootExports) {
@@ -338,10 +350,7 @@ async function main() {
   assertDeepEqual(allowedExports, [".", "./http", "./package.json"], "package exports");
   const vectors = await buildProofVectors();
   const snapshots = await buildRegressionSnapshots();
-  if (process.env.PACTIUM_UPDATE_FIXTURES === "1") {
-    if (process.env.CI === "true" || process.env.GITHUB_ACTIONS === "true") {
-      throw new Error("PACTIUM_UPDATE_FIXTURES is not allowed in CI.");
-    }
+  if (values["update-fixtures"]) {
     await fs.mkdir(fixturesDir, { recursive: true });
     await fs.writeFile(vectorPath, stable(vectors));
     await fs.writeFile(snapshotPath, stable(snapshots));
@@ -353,8 +362,8 @@ async function main() {
   }
   assertDeepEqual(vectors, await readFixture(vectorPath), "proof vectors");
   assertDeepEqual(snapshots, await readFixture(snapshotPath), "regression snapshots");
-  const properties = await runPropertyGates();
-  const pressure = await runPressureGates();
+  const properties = await runPropertyGates(seed);
+  const pressure = await runPressureGates(values["full-pressure"], values["pressure-progress"]);
   process.stdout.write(stable({
     ok: true,
     gate: "pactium-protocol",

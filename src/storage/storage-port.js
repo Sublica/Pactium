@@ -227,9 +227,7 @@ function createAutoStoragePort(options) {
 }
 
 export function createStoragePort(options = {}) {
-  const backend = normalizeStorageBackend(
-    options.storageBackend || process.env.PACTIUM_STORAGE_BACKEND || PACTIUM_STORAGE_BACKEND_AUTO
-  );
+  const backend = normalizeStorageBackend(options.storageBackend);
   if (options.inMemory) return createJsonStoragePort(options);
   if (backend === PACTIUM_STORAGE_BACKEND_AUTO) return createAutoStoragePort(options);
   return createBackendStoragePort(backend, options);

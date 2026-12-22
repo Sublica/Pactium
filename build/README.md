@@ -10,7 +10,7 @@
 - `build/tmp`: temporary workspace output.
 
 Pactium's default local data directory is `~/.pactium/` unless callers provide
-`PACTIUM_DATA_DIR` or an explicit `dataDir`.
+`--data-dir DIR` or an explicit `dataDir`.
 
 Everything here is disposable unless a run explicitly produced an artifact that
 should be promoted into docs or tests.

@@ -96,6 +96,17 @@ afterEach(async () => {
   }
 });
 
+it("refuses fixture writes in CI before touching the working directory", async () => {
+  const cwd = await tempDataDir();
+  const script = path.resolve("scripts/verify-protocol-gates.mjs");
+  for (const flag of [{ CI: "1" }, { CI: "true" }, { GITHUB_ACTIONS: "true" }]) {
+    await assert.rejects(execFileAsync(process.execPath, [script, "--update-fixtures"], {
+      cwd, env: { ...process.env, CI: "", GITHUB_ACTIONS: "", ...flag }
+    }), /--update-fixtures is not allowed in CI/);
+  }
+  assert.deepEqual(await fs.readdir(cwd), []);
+});
+
 function listen(server) {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -286,16 +297,9 @@ describe("Pactium proof-first root API", () => {
     unselectedAuto.clearCache();
     await unselectedAuto.initialize();
     assert.notEqual(unselectedAuto.selectedStorageBackend, "");
-    const previousBackendEnv = process.env.PACTIUM_STORAGE_BACKEND;
-    process.env.PACTIUM_STORAGE_BACKEND = "json";
-    try {
-      const envBackendStorage = createStoragePort({ dataDir: await tempDataDir("pactium-env-backend-") });
-      await envBackendStorage.initialize();
-      assert.equal(envBackendStorage.storageBackend, "json");
-    } finally {
-      if (previousBackendEnv === undefined) delete process.env.PACTIUM_STORAGE_BACKEND;
-      else process.env.PACTIUM_STORAGE_BACKEND = previousBackendEnv;
-    }
+    const explicitJson = createStoragePort({ dataDir: await tempDataDir("pactium-json-backend-"), storageBackend: "json" });
+    await explicitJson.initialize();
+    assert.equal(explicitJson.storageBackend, "json");
     assert.throws(() => createSqliteStoragePort({ inMemory: true }), /does not support inMemory/);
     const badManifestDir = await tempDataDir("pactium-bad-manifest-");
     await fs.mkdir(badManifestDir, { recursive: true });
@@ -326,14 +330,8 @@ describe("Pactium proof-first root API", () => {
     const rawJsonBlock = await jsonDisk.putBlock(Buffer.from("raw-json"), { codec: "raw", refs: ["", "cid:sha256:abc"] });
     const jsonDiskReloaded = createJsonStoragePort({ dataDir: jsonDiskDir });
     assert.equal((await jsonDiskReloaded.getBlock(rawJsonBlock.cid)).bytes.toString("utf8"), "raw-json");
-    const previousDataDirEnv = process.env.PACTIUM_DATA_DIR;
-    process.env.PACTIUM_DATA_DIR = jsonDiskDir;
-    try {
-      assert.equal(resolveDataDir(), path.resolve(jsonDiskDir));
-    } finally {
-      if (previousDataDirEnv === undefined) delete process.env.PACTIUM_DATA_DIR;
-      else process.env.PACTIUM_DATA_DIR = previousDataDirEnv;
-    }
+    assert.equal(resolveDataDir(jsonDiskDir), path.resolve(jsonDiskDir));
+    assert.equal(resolveDataDir(), path.join(os.homedir(), ".pactium"));
     if (sqliteStorageAvailable()) {
       const sqliteWalkStorage = createSqliteStoragePort({ dataDir: await tempDataDir("pactium-sqlite-walk-") });
       const missingWalk = await sqliteWalkStorage.walk(`cid:sha256:${"0".repeat(64)}`);
