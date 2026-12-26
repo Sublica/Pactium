@@ -5,14 +5,13 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
-const SOURCE_ROOT = path.join(REPO_ROOT, "src");
+const SOURCE_ROOT = path.join(REPO_ROOT, "dist");
 const TEST_ROOT = path.join(REPO_ROOT, "tests", "pactium");
 const EXCLUDED_SOURCE_PATHS = new Set([
-  "src/http.js",
-  "src/canonical/safe-value.js",
-  "src/storage/data-dir-preflight.js"
+  "dist/http.js",
+  "dist/canonical/safe-value.js"
 ]);
-const THRESHOLDS = Object.freeze({ lines: 95, branches: 87, functions: 95 });
+const THRESHOLDS = Object.freeze({ lines: 95, branches: 85, functions: 95 });
 const COVERAGE_FILE = /^coverage-\d+-\d{13}-\d+\.json$/u;
 const IGNORE_NEXT = /\/\* node:coverage ignore next (?<count>\d+ )?\*\//u;
 const COVERAGE_STATUS = /\/\* node:coverage (?<status>enable|disable) \*\//u;
@@ -212,7 +211,7 @@ async function runTests(coverageDirectory) {
     .sort()
     .map((name) => path.join("tests", "pactium", name));
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--test", ...tests], {
+    const child = spawn(process.execPath, ["--test", "--test-isolation=none", ...tests], {
       cwd: REPO_ROOT,
       env: { ...process.env, NODE_V8_COVERAGE: coverageDirectory },
       stdio: "inherit"

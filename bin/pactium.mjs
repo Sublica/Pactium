@@ -1,115 +1,107 @@
 #!/usr/bin/env node
 import fs from "node:fs/promises";
-import { createPactium, resolveDataDir } from "../src/index.js";
-import { startPactiumHttpServer } from "../src/http.js";
-import { redactLocalOutput } from "../src/shared/output-redaction.js";
+import path from "node:path";
+import { parseArgs } from "node:util";
 
-function argValue(args, name, fallback = "") {
-  const index = args.indexOf(name);
-  return index >= 0 && index + 1 < args.length ? args[index + 1] : fallback;
-}
-
-function hasArg(args, name) {
-  return args.includes(name);
-}
-
-function printJson(value) {
-  process.stdout.write(`${JSON.stringify(redactLocalOutput(value), null, 2)}\n`);
-}
-
-async function bodyFromArgs(args) {
-  const inline = argValue(args, "--body", "");
-  if (inline) return JSON.parse(inline);
-  const file = argValue(args, "--body-file", "");
-  if (file) return JSON.parse(await fs.readFile(file, "utf8"));
-  if (!process.stdin.isTTY) {
-    const chunks = [];
-    for await (const chunk of process.stdin) chunks.push(chunk);
-    const text = Buffer.concat(chunks).toString("utf8").trim();
-    if (text) return JSON.parse(text);
-  }
-  return {};
-}
+import {
+  PACTIUM_PACKAGE_VERSION,
+  PACTIUM_PROTOCOL,
+  createPactium,
+  verifyProofBundle,
+  verifyProofEnvelope
+} from "../dist/index.js";
+import { startPactiumHttpServer } from "../dist/http.js";
+import { createNodeSqliteStoragePort } from "../dist/storage/node-sqlite.js";
 
 function usage() {
-  return `Pactium
-
-Usage:
-  pactium doctor [--data-dir DIR]
-  pactium serve [--data-dir DIR] [--host HOST] [--port PORT] [--max-body-bytes BYTES]
-  pactium intent begin --body JSON
-  pactium outcome append --body JSON
-  pactium operation record --body JSON
-  pactium envelope verify --body JSON
-  pactium bundle verify --body JSON
-`;
+  return [
+    `pactium ${PACTIUM_PACKAGE_VERSION} (${PACTIUM_PROTOCOL})`,
+    "",
+    "Commands:",
+    "  pactium catalog [--data-dir <dir>]",
+    "  pactium doctor [--data-dir <dir>] [--rebuild]",
+    "  pactium verify-envelope <file.json>",
+    "  pactium verify-bundle <file.json>",
+    "  pactium serve [--host 127.0.0.1] [--port 8787] [--data-dir <dir>] [--in-memory]"
+  ].join("\n");
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  if (args.length === 0 || hasArg(args, "--help") || hasArg(args, "-h")) {
-    process.stdout.write(usage());
+  const [command, ...rest] = process.argv.slice(2);
+  if (!command || command === "--help" || command === "-h") {
+    process.stdout.write(`${usage()}\n`);
     return;
   }
-  const dataDir = resolveDataDir(argValue(args, "--data-dir", ""));
-  const pactium = createPactium({ dataDir });
-  const [domain, action] = args.filter((arg, index, all) => {
-    if (index > 0 && all[index - 1].startsWith("--")) return false;
-    return !arg.startsWith("--");
+  if (command === "--version" || command === "-v") {
+    process.stdout.write(`${PACTIUM_PACKAGE_VERSION}\n`);
+    return;
+  }
+
+  const { values, positionals } = parseArgs({
+    args: rest,
+    allowPositionals: true,
+    options: {
+      "data-dir": { type: "string" },
+      "in-memory": { type: "boolean", default: false },
+      rebuild: { type: "boolean", default: false },
+      host: { type: "string", default: "127.0.0.1" },
+      port: { type: "string", default: "8787" }
+    }
   });
 
-  if (domain === "doctor") {
-    printJson(await pactium.doctor());
+  if (command === "verify-envelope") {
+    const target = positionals[0];
+    if (!target) throw new Error("verify-envelope requires a JSON file path.");
+    const parsed = JSON.parse(await fs.readFile(path.resolve(target), "utf8"));
+    const result = await verifyProofEnvelope(parsed);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (!result.ok) process.exitCode = 1;
     return;
   }
-  if (domain === "serve") {
-    const host = argValue(args, "--host", "127.0.0.1");
-    const port = Number(argValue(args, "--port", "7288"));
-    const maxBodyBytes = Number(argValue(args, "--max-body-bytes", "1048576"));
-    const started = await startPactiumHttpServer({ dataDir, host, port, maxBodyBytes });
-    printJson({
-      protocol: started.protocol,
-      url: started.url,
-      dataDir,
-      maxBodyBytes: started.maxBodyBytes
+
+  if (command === "verify-bundle") {
+    const target = positionals[0];
+    if (!target) throw new Error("verify-bundle requires a JSON file path.");
+    const parsed = JSON.parse(await fs.readFile(path.resolve(target), "utf8"));
+    const result = await verifyProofBundle(parsed);
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+
+  if (command === "serve") {
+    const started = await startPactiumHttpServer({
+      host: values.host,
+      port: Number(values.port),
+      dataDir: values["data-dir"],
+      inMemory: values["in-memory"]
     });
+    process.stdout.write(`${JSON.stringify({ ok: true, protocol: started.protocol, url: started.url })}\n`);
     return;
   }
-  if (domain === "intent" && action === "begin") {
-    printJson(await pactium.beginOperationIntent(await bodyFromArgs(args)));
-    return;
+
+  const storage = values["in-memory"]
+    ? undefined
+    : createNodeSqliteStoragePort({ dataDir: values["data-dir"] || path.resolve(".pactium-data") });
+  const pactium = createPactium({ storage });
+  try {
+    if (command === "catalog") {
+      process.stdout.write(`${JSON.stringify(await pactium.protocolCatalog(), null, 2)}\n`);
+      return;
+    }
+    if (command === "doctor") {
+      const result = await pactium.doctor({ rebuild: values.rebuild });
+      process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+    throw new Error(`Unknown pactium command: ${command}`);
+  } finally {
+    await pactium.close();
   }
-  if (domain === "outcome" && action === "append") {
-    printJson(await pactium.appendOperationOutcome(await bodyFromArgs(args)));
-    return;
-  }
-  if (domain === "operation" && action === "record") {
-    printJson(await pactium.recordOperation(await bodyFromArgs(args)));
-    return;
-  }
-  if (domain === "envelope" && action === "verify") {
-    const input = await bodyFromArgs(args);
-    const envelope = input && typeof input === "object" && input.envelope ? input.envelope : input;
-    const options = input && typeof input === "object" && input.envelope ? input.options || {} : {};
-    printJson(await pactium.verifyEnvelope(envelope, options));
-    return;
-  }
-  if (domain === "bundle" && action === "verify") {
-    const { verifyProofBundle } = await import("../src/index.js");
-    const input = await bodyFromArgs(args);
-    const bundle = input && typeof input === "object" && input.bundle ? input.bundle : input;
-    const options = input && typeof input === "object" && input.bundle ? input.options || {} : {};
-    printJson(await verifyProofBundle(bundle, options));
-    return;
-  }
-  process.exitCode = 1;
-  process.stderr.write(usage());
 }
 
 main().catch((error) => {
-  process.exitCode = 1;
-  printJson({
-    code: "pactium_cli_error",
-    error: error instanceof Error ? error.message : String(error)
-  });
+  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
 });

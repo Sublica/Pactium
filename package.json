@@ -1,17 +1,17 @@
 {
   "name": "pactium",
-  "version": "0.8.5",
-  "description": "Proof-first protocol substrate for verifiable operation facts, append-only recovery history, and cryptographic state verification.",
+  "version": "1.0.0",
+  "description": "Pure TypeScript proof-first protocol substrate for post-quantum signed envelopes, Hash-DAG blind commitments, threshold quorum proofs, verifiable snapshots, and append-only operation ledgers.",
   "author": "Unka Y.Y.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Meshrix-Platform/Pactium.git"
+    "url": "git+https://github.com/Sublica/Pactium.git"
   },
   "bugs": {
-    "url": "https://github.com/Meshrix-Platform/Pactium/issues"
+    "url": "https://github.com/Sublica/Pactium/issues"
   },
-  "homepage": "https://github.com/Meshrix-Platform/Pactium#readme",
+  "homepage": "https://github.com/Sublica/Pactium#readme",
   "funding": {
     "type": "github",
     "url": "https://github.com/sponsors/Unka-Malloc"
@@ -25,26 +25,51 @@
     "append-only",
     "ledger",
     "cryptographic",
-    "operation-ledger",
-    "proof-envelope",
-    "workspace",
+    "post-quantum",
+    "ml-dsa-87",
+    "hash-dag",
+    "blind-commitment",
+    "shamir",
+    "threshold-quorum",
+    "cbor",
+    "jcs",
     "protocol",
     "integrity"
   ],
   "type": "module",
   "sideEffects": false,
-  "main": "./src/index.js",
-  "types": "./src/index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./src/index.d.ts",
-      "import": "./src/index.js",
-      "default": "./src/index.js"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./storage/memory": {
+      "types": "./dist/storage/memory.d.ts",
+      "import": "./dist/storage/memory.js",
+      "default": "./dist/storage/memory.js"
+    },
+    "./storage/do-sqlite": {
+      "types": "./dist/storage/do-sqlite.d.ts",
+      "import": "./dist/storage/do-sqlite.js",
+      "default": "./dist/storage/do-sqlite.js"
+    },
+    "./storage/d1": {
+      "types": "./dist/storage/d1.d.ts",
+      "import": "./dist/storage/d1.js",
+      "default": "./dist/storage/d1.js"
+    },
+    "./storage/node-sqlite": {
+      "types": "./dist/storage/node-sqlite.d.ts",
+      "import": "./dist/storage/node-sqlite.js",
+      "default": "./dist/storage/node-sqlite.js"
     },
     "./http": {
-      "types": "./src/http.d.ts",
-      "import": "./src/http.js",
-      "default": "./src/http.js"
+      "types": "./dist/http.d.ts",
+      "import": "./dist/http.js",
+      "default": "./dist/http.js"
     },
     "./package.json": "./package.json"
   },
@@ -57,7 +82,8 @@
     "provenance": true
   },
   "files": [
-    "src/",
+    "dist/",
+    "vectors/v1/",
     "bin/",
     "examples/",
     "CHANGELOG.md",
@@ -85,18 +111,28 @@
       "version": ">=11.5.1"
     }
   },
+  "dependencies": {
+    "@noble/hashes": "^2.0.1",
+    "@noble/post-quantum": "^0.8.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.19.0",
+    "typescript": "^5.9.3"
+  },
   "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "pactium serve",
     "release:prepare": "node scripts/prepare-release.mjs",
     "docs:sync-version": "node scripts/update-published-doc-versions.mjs --write",
-    "test": "node --test tests/pactium/*.test.mjs",
-    "test:coverage": "node scripts/run-source-coverage.mjs",
+    "test": "npm run build && node --test \"tests/pactium/*.test.mjs\"",
+    "test:coverage": "npm run build && node scripts/run-source-coverage.mjs",
     "verify": "npm run verify:release",
-    "verify:core": "npm run test:coverage",
+    "verify:core": "npm run typecheck && npm run test:coverage",
     "verify:docs:versions": "node scripts/update-published-doc-versions.mjs --check",
     "verify:hygiene": "node scripts/verify-pactium-hygiene.mjs",
-    "verify:protocol:gates": "node scripts/verify-protocol-gates.mjs",
-    "verify:package:contents": "node scripts/verify-package-contents.mjs",
+    "verify:protocol:gates": "npm run build && node scripts/verify-protocol-gates.mjs",
+    "verify:package:contents": "npm run build && node scripts/verify-package-contents.mjs",
     "verify:release:readiness": "node scripts/verify-release-readiness.mjs",
     "verify:release": "npm run verify:hygiene && npm run verify:core && npm run verify:protocol:gates && npm run verify:release:readiness && npm run verify:docs:versions && npm run verify:package:contents && npm run pack:dry-run && npm run publish:dry-run",
     "pack:dry-run": "npm pack --dry-run",

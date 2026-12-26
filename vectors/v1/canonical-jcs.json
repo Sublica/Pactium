@@ -1,0 +1,88 @@
+{
+  "protocol": "pactium.v1",
+  "vectorSet": "canonical-jcs",
+  "cases": [
+    {
+      "name": "sorted_ascii_and_primitives",
+      "input": {
+        "z": true,
+        "a": [
+          1,
+          -42,
+          0,
+          null,
+          false,
+          "hello"
+        ],
+        "m": {
+          "b": 2,
+          "a": 1
+        }
+      },
+      "expectedCanonical": "{\"a\":[1,-42,0,null,false,\"hello\"],\"m\":{\"a\":1,\"b\":2},\"z\":true}",
+      "expectedUtf8Hex": "7b2261223a5b312c2d34322c302c6e756c6c2c66616c73652c2268656c6c6f225d2c226d223a7b2261223a312c2262223a327d2c227a223a747275657d",
+      "expectedSha256": "2b6d52e32fd76fb1395570c693b1dd181e61aedb60ccb682f862e47ad544e6a7"
+    },
+    {
+      "name": "unicode_nfc_keys_and_values",
+      "rawJson": "{\"b\":1,\"café\":\"résumé\",\"a\":0}",
+      "expectedCanonical": "{\"a\":0,\"b\":1,\"café\":\"résumé\"}",
+      "expectedUtf8Hex": "7b2261223a302c2262223a312c22636166c3a9223a2272c3a973756dc3a9227d",
+      "expectedSha256": "afca8175f2e2ee9750ca786be497aca7aefed7210b5b6c3b14dd2182e92fbf93"
+    },
+    {
+      "name": "safe_integer_boundaries",
+      "input": {
+        "min": -9007199254740991,
+        "max": 9007199254740991,
+        "negZero": 0
+      },
+      "expectedCanonical": "{\"max\":9007199254740991,\"min\":-9007199254740991,\"negZero\":0}",
+      "expectedUtf8Hex": "7b226d6178223a393030373139393235343734303939312c226d696e223a2d393030373139393235343734303939312c226e65675a65726f223a307d",
+      "expectedSha256": "aa79099c8416938c0ac7834967eb4d6aca6df436ac7a818894f77b4f240df037"
+    },
+    {
+      "name": "utf16_code_unit_key_order",
+      "input": {
+        "": 1,
+        "😀": 2,
+        "a": 3
+      },
+      "expectedCanonical": "{\"a\":3,\"😀\":2,\"\":1}",
+      "expectedUtf8Hex": "7b2261223a332c22f09f9880223a322c22ee8080223a317d",
+      "expectedSha256": "84495633024b0992798250783e7ccb01ab2875649ab22f353f14c0d6a8389fc2"
+    }
+  ],
+  "invalidRawJsonCases": [
+    {
+      "name": "duplicate_key_exact",
+      "rawJson": "{\"a\":1,\"a\":2}",
+      "expectedErrorCode": "jcs_duplicate_key"
+    },
+    {
+      "name": "duplicate_key_after_nfc",
+      "rawJson": "{\"café\":1,\"café\":2}",
+      "expectedErrorCode": "jcs_duplicate_key"
+    },
+    {
+      "name": "float_rejected",
+      "rawJson": "{\"amount\":1.5}",
+      "expectedErrorCode": "jcs_unsafe_number"
+    },
+    {
+      "name": "exponent_rejected",
+      "rawJson": "{\"amount\":1e3}",
+      "expectedErrorCode": "jcs_unsafe_number"
+    },
+    {
+      "name": "unsafe_integer_rejected",
+      "rawJson": "{\"big\":9007199254740992}",
+      "expectedErrorCode": "jcs_unsafe_number"
+    },
+    {
+      "name": "trailing_garbage_rejected",
+      "rawJson": "{\"a\":1} trailing",
+      "expectedErrorCode": "json_syntax_error"
+    }
+  ]
+}

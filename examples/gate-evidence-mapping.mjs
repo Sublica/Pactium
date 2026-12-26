@@ -13,7 +13,7 @@ import {
   canonicalEncode,
   createPactium,
   protocolHashHex
-} from "../src/index.js";
+} from "../dist/index.js";
 
 export const GATE_EVIDENCE_TYPE = "aor.gate-evidence.v1";
 

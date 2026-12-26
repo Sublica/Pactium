@@ -4,7 +4,7 @@
  * Demonstrates recording multiple operations across workspaces,
  * querying workspace projections, and proving workspace membership.
  */
-import { createPactium } from "../src/index.js";
+import { createPactium } from "../dist/index.js";
 
 const pactium = createPactium({ dataDir: "./.pactium" });
 

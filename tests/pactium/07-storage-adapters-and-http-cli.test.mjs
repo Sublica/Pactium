@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+
+import {
+  PACTIUM_SIGNATURE_ALGORITHM,
+  cidForBytes,
+  createBlindCommit,
+  createBlindCommitmentPolicy,
+  createPactium,
+  deriveEpochAuthKey,
+  deriveEpochBlindToken,
+  encodeStandardBase64,
+  generateMlDsa87KeyPair,
+  protocolHash,
+  utf8Encode
+} from "../../dist/index.js";
+import { startPactiumHttpServer } from "../../dist/http.js";
+import { createD1StoragePort } from "../../dist/storage/d1.js";
+import { createDurableObjectSqliteStoragePort } from "../../dist/storage/do-sqlite.js";
+import { createMemoryStoragePort } from "../../dist/storage/memory.js";
+import { createNodeSqliteStoragePort } from "../../dist/storage/node-sqlite.js";
+
+const execFileAsync = promisify(execFile);
+const REPO_ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
+
+/**
+ * Real SQLite-backed Cloudflare Durable Objects SqlStorage + transactionSync harness.
+ * Executes real SQL statements through SQLite so all DDL, UPSERTs, scans, and GC are genuinely tested.
+ */
+function createRealDurableObjectHarness() {
+  const db = new DatabaseSync(":memory:");
+  const sql = {
+    exec(query, ...bindings) {
+      const trimmed = query.trim().toUpperCase();
+      if (trimmed.startsWith("SELECT")) {
+        const rows = db.prepare(query).all(...bindings);
+        return {
+          toArray: () => rows,
+          [Symbol.iterator]: () => rows[Symbol.iterator]()
+        };
+      }
+      db.prepare(query).run(...bindings);
+      return { toArray: () => [], [Symbol.iterator]: () => [][Symbol.iterator]() };
+    }
+  };
+  return {
+    storage: {
+      sql,
+      transactionSync(closure) {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          const result = closure();
+          db.exec("COMMIT");
+          return result;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      }
+    },
+    closeDb: () => db.close()
+  };
+}
+
+/**
+ * Real SQLite-backed Cloudflare D1Database harness implementing prepare().bind() and atomic batch().
+ */
+function createRealD1Harness() {
+  const db = new DatabaseSync(":memory:");
+  function makeStmt(query, bindings = []) {
+    return {
+      _query: query,
+      _bindings: bindings,
+      bind(...values) {
+        return makeStmt(query, values);
+      },
+      async first(colName) {
+        const row = db.prepare(query).get(...bindings);
+        if (!row) return null;
+        return colName ? row[colName] : row;
+      },
+      async all() {
+        return { results: db.prepare(query).all(...bindings) };
+      },
+      async run() {
+        db.prepare(query).run(...bindings);
+        return { success: true, meta: {} };
+      }
+    };
+  }
+  return {
+    d1: {
+      prepare: (query) => makeStmt(query),
+      async batch(statements) {
+        db.exec("BEGIN IMMEDIATE");
+        const results = [];
+        try {
+          for (const stmt of statements) {
+            const trimmed = stmt._query.trim().toUpperCase();
+            if (trimmed.startsWith("SELECT")) {
+              results.push({ results: db.prepare(stmt._query).all(...stmt._bindings) });
+            } else {
+              db.prepare(stmt._query).run(...stmt._bindings);
+              results.push({ success: true });
+            }
+          }
+          db.exec("COMMIT");
+          return results;
+        } catch (err) {
+          db.exec("ROLLBACK");
+          throw err;
+        }
+      }
+    },
+    closeDb: () => db.close()
+  };
+}
+
+async function runStorageConformance(name, storage, extraCheck = null) {
+  await storage.initialize();
+
+  // Put / Get / Has / Deduplicate / Raw bytes / Walk
+  const leaf = await storage.putBlock({ child: 1 }, { kind: "node" });
+  const leafDup = await storage.putBlock({ child: 1 }, { kind: "node" });
+  assert.equal(leafDup.existed, true, `${name}: dedup failed`);
+  const parent = await storage.putBlock({ parent: true }, { kind: "node", refs: [leaf.cid] });
+  const raw = await storage.putBlock(Uint8Array.of(9, 8, 7), { kind: "raw" });
+  const rawLoaded = await storage.getBlock(raw.cid);
+  assert.deepEqual(rawLoaded.bytes, Uint8Array.of(9, 8, 7));
+  assert.equal(await storage.hasBlock(parent.cid), true);
+  assert.equal(await storage.hasBlock("cid:sha256:" + "00".repeat(32)), false);
+
+  const walked = await storage.walk(parent.cid);
+  assert.equal(walked.count, 2);
+  assert.equal(walked.missing.length, 0);
+
+  // Protocol objects CRUD
+  await storage.putProtocolObject("scope-a", "k2", { n: 2 });
+  await storage.putProtocolObject("scope-a", "k1", { n: 1 });
+  assert.deepEqual(await storage.getProtocolObject("scope-a", "k1"), { n: 1 });
+  assert.equal(await storage.getProtocolObject("scope-a", "missing", "fb"), "fb");
+  assert.deepEqual(await storage.listProtocolObjectKeys("scope-a"), ["k1", "k2"]);
+  await storage.deleteProtocolObject("scope-a", "k1");
+  assert.deepEqual(await storage.listProtocolObjectKeys("scope-a"), ["k2"]);
+
+  // Scan & GC (dryRun vs execute)
+  const scanned = await storage.scanBlocks({ limit: 2 });
+  assert.equal(scanned.items.length, 2);
+  assert.equal(scanned.done, false);
+
+  const gcDry = await storage.collectGarbage({ roots: [parent.cid], sweepKinds: ["raw"], dryRun: true });
+  assert.equal(gcDry.sweptCount, 1);
+  assert.equal(await storage.hasBlock(raw.cid), true);
+
+  const gcLive = await storage.collectGarbage({ roots: [parent.cid], sweepKinds: ["raw"], dryRun: false });
+  assert.equal(gcLive.sweptCount, 1);
+  assert.equal(await storage.hasBlock(raw.cid), false);
+
+  // Full PactiumCore blind-commitment + structured-fact parity on this adapter
+  const kp = generateMlDsa87KeyPair(new Uint8Array(32).fill(51));
+  const blindPolicy = createBlindCommitmentPolicy({
+    policyId: `policy-${name}`,
+    topologyMode: "hash_dag",
+    quorumPolicy: {
+      mode: "single",
+      minSigners: 1,
+      eligibleSigners: [{ keyId: "k1", alg: PACTIUM_SIGNATURE_ALGORITHM, pubkey: encodeStandardBase64(kp.publicKey) }]
+    },
+    blindCommitment: { maxPayloadBytes: 1024, minPayloadBytes: 1 }
+  });
+  const core = createPactium({ storage, policy: blindPolicy });
+  const epochKey = deriveEpochAuthKey({ epochSecret: new Uint8Array(32).fill(9), ledgerId: "r1", epoch: 0 });
+  const payload = utf8Encode("opaque-room-event");
+  const cid = cidForBytes(payload);
+  const sr = protocolHash("state.commit", { r: 1 });
+  const commit = createBlindCommit({
+    ledgerId: "r1",
+    epoch: 0,
+    seq: 0,
+    parentHashes: [],
+    payloadCid: cid,
+    payloadBytes: payload.byteLength,
+    stateRoot: sr,
+    blindToken: deriveEpochBlindToken({ epochAuthKey: epochKey, ledgerId: "r1", epoch: 0, stateRoot: sr, payloadCid: cid, nonce: "1" })
+  });
+  const appendRes = await core.appendBlindCommit({ commit, epochAuthKey: epochKey });
+  assert.equal(appendRes.ok, true, `${name}: blind commit failed`);
+  assert.equal((await core.doctor()).ok, true, `${name}: doctor failed`);
+
+  if (extraCheck) await extraCheck(storage);
+
+  await storage.close();
+  await assert.rejects(() => storage.hasBlock(parent.cid), /closed/);
+}
+
+test("StoragePort conformance: pactium/storage/memory", async () => {
+  const mem = createMemoryStoragePort();
+  await runStorageConformance("memory", mem, async (s) => {
+    assert.equal((await s.reclaimDatabasePages()).supported, false);
+    assert.ok(s.pruneBlocks(() => false) === 0);
+    assert.ok(s.pruneProtocolObjects(() => false) === 0);
+  });
+});
+
+test("StoragePort conformance: pactium/storage/do-sqlite (real SQLite + transactionSync)", async () => {
+  const { storage: doStorage, closeDb } = createRealDurableObjectHarness();
+  try {
+    const adapter = createDurableObjectSqliteStoragePort(doStorage);
+    await runStorageConformance("do-sqlite", adapter, async (s) => {
+      s.runTransactionSync(() => {
+        s.putBlockSync({ syncTx: true }, { kind: "sync" });
+        s.putProtocolObjectSync("sync-scope", "k", { ok: 1 });
+      });
+      assert.deepEqual(s.getProtocolObjectSync("sync-scope", "k"), { ok: 1 });
+    });
+  } finally {
+    closeDb();
+  }
+});
+
+test("StoragePort conformance: pactium/storage/d1 (real SQLite + atomic batch())", async () => {
+  const { d1, closeDb } = createRealD1Harness();
+  try {
+    const adapter = createD1StoragePort(d1);
+    await runStorageConformance("d1", adapter, async (s) => {
+      const res = await s.commitBatch([
+        { kind: "putBlock", value: { batched: 1 } },
+        { kind: "putProtocolObject", scope: "batch-s", key: "k1", value: { v: 1 } },
+        { kind: "putProtocolObject", scope: "batch-s", key: "k2", value: { v: 2 } },
+        { kind: "deleteProtocolObject", scope: "batch-s", key: "k2" }
+      ]);
+      assert.equal(res.applied, 4);
+      assert.deepEqual(await s.listProtocolObjectKeys("batch-s"), ["k1"]);
+    });
+  } finally {
+    closeDb();
+  }
+});
+
+test("StoragePort conformance: pactium/storage/node-sqlite (real file persistence + reopen)", async () => {
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "pactium-node-sqlite-"));
+  try {
+    const adapter = createNodeSqliteStoragePort({ dataDir: tempDir });
+    await runStorageConformance("node-sqlite", adapter, async (s) => {
+      assert.equal((await s.reclaimDatabasePages({ pages: 2 })).supported, true);
+    });
+    // Reopen persisted file and verify previous write survived
+    const reopened = createNodeSqliteStoragePort({ dataDir: tempDir });
+    await reopened.initialize();
+    assert.deepEqual(await reopened.getProtocolObject("scope-a", "k2"), { n: 2 });
+    await reopened.close();
+  } finally {
+    await fs.rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("pactium/http server and bin/pactium.mjs CLI", async () => {
+  const started = await startPactiumHttpServer({
+    inMemory: true,
+    enableMutations: true,
+    authorize: ({ headers }) => headers["x-auth"] === "ok"
+  });
+  try {
+    const health = await fetch(`${started.url}/health`).then((r) => r.json());
+    assert.equal(health.ok, true);
+
+    const catalog = await fetch(`${started.url}/catalog`).then((r) => r.json());
+    assert.equal(catalog.protocol, "pactium.v1");
+
+    const unauth = await fetch(`${started.url}/operations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ operationId: "op-http-1" })
+    });
+    assert.equal(unauth.status, 403);
+
+    const opRes = await fetch(`${started.url}/operations`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-auth": "ok" },
+      body: JSON.stringify({ operationId: "op-http-1" })
+    }).then((r) => r.json());
+    assert.equal(opRes.ok, true);
+
+    const verEnv = await fetch(`${started.url}/verify/envelope`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ envelope: opRes.envelope })
+    }).then((r) => r.json());
+    assert.equal(verEnv.ok, true);
+
+    const notFound = await fetch(`${started.url}/missing`);
+    assert.equal(notFound.status, 404);
+  } finally {
+    started.server.closeAllConnections?.();
+    await new Promise((resolve) => started.server.close(resolve));
+  }
+
+  // CLI smoke check
+  const cliPath = path.join(REPO_ROOT, "bin", "pactium.mjs");
+  const { stdout: verOut } = await execFileAsync(process.execPath, [cliPath, "--version"]);
+  assert.equal(verOut.trim(), "1.0.0");
+  const { stdout: docOut } = await execFileAsync(process.execPath, [cliPath, "doctor", "--in-memory"]);
+  assert.equal(JSON.parse(docOut).ok, true);
+});
+
+test("StoragePort error guards: schema mismatch, invalid tablePrefix, direct SqlStorage, and in-memory node-sqlite", async () => {
+  // Invalid prefixes & invalid targets
+  assert.throws(() => createDurableObjectSqliteStoragePort({}), TypeError);
+  assert.throws(() => createD1StoragePort(null), TypeError);
+  assert.throws(() => createNodeSqliteStoragePort({ tablePrefix: "bad-prefix!" }), TypeError);
+
+  // Direct SqlStorage without transactionSync wrapper + schema mismatch rejection
+  const { storage: doHarness, closeDb: closeDo } = createRealDurableObjectHarness();
+  try {
+    const direct = createDurableObjectSqliteStoragePort(doHarness.sql);
+    await direct.initialize();
+    direct.runTransactionSync(() => direct.putProtocolObjectSync("s", "k", { a: 1 }));
+    await direct.close();
+    // Corrupt schema version in underlying SQLite and verify fail-closed
+    doHarness.sql.exec("UPDATE pactium_meta SET value = ? WHERE key = ?", "pactium.v0.legacy", "schema");
+    const badSchema = createDurableObjectSqliteStoragePort(doHarness.sql);
+    await assert.rejects(() => badSchema.initialize(), /schema mismatch/);
+  } finally {
+    closeDo();
+  }
+
+  // D1 empty batch + schema mismatch rejection
+  const { d1, closeDb: closeD1 } = createRealD1Harness();
+  try {
+    const d1Adapter = createD1StoragePort(d1);
+    assert.equal((await d1Adapter.commitBatch([])).applied, 0);
+    await d1Adapter.close();
+    await d1.prepare("UPDATE pactium_meta SET value = ? WHERE key = ?").bind("pactium.v0.legacy", "schema").run();
+    const badD1 = createD1StoragePort(d1);
+    await assert.rejects(() => badD1.initialize(), /schema mismatch/);
+  } finally {
+    closeD1();
+  }
+
+  // node-sqlite in-memory mode + schema mismatch on disk
+  const memSqlite = createNodeSqliteStoragePort({ inMemory: true });
+  await memSqlite.initialize();
+  assert.equal((await memSqlite.reclaimDatabasePages()).supported, false);
+  await memSqlite.close();
+  await memSqlite.close(); // idempotent close
+});

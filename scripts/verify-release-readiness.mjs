@@ -12,6 +12,7 @@ const skippedDirs = new Set([
   ".kilo",
   ".vscode",
   "build",
+  "dist",
   "node_modules",
   "test-results"
 ]);
@@ -204,17 +205,19 @@ async function verifyNoVersionOrganizedStructure(files, findings) {
 async function verifyToolingSurface(files, findings) {
   const packageJson = JSON.parse(await readText("package.json"));
   const expectedScripts = {
+    build: "tsc -p tsconfig.json",
+    typecheck: "tsc -p tsconfig.json --noEmit",
     start: "pactium serve",
     "release:prepare": "node scripts/prepare-release.mjs",
     "docs:sync-version": "node scripts/update-published-doc-versions.mjs --write",
-    test: "node --test tests/pactium/*.test.mjs",
-    "test:coverage": "node scripts/run-source-coverage.mjs",
+    test: 'npm run build && node --test "tests/pactium/*.test.mjs"',
+    "test:coverage": "npm run build && node scripts/run-source-coverage.mjs",
     verify: "npm run verify:release",
-    "verify:core": "npm run test:coverage",
+    "verify:core": "npm run typecheck && npm run test:coverage",
     "verify:docs:versions": "node scripts/update-published-doc-versions.mjs --check",
     "verify:hygiene": "node scripts/verify-pactium-hygiene.mjs",
-    "verify:protocol:gates": "node scripts/verify-protocol-gates.mjs",
-    "verify:package:contents": "node scripts/verify-package-contents.mjs",
+    "verify:protocol:gates": "npm run build && node scripts/verify-protocol-gates.mjs",
+    "verify:package:contents": "npm run build && node scripts/verify-package-contents.mjs",
     "verify:release:readiness": "node scripts/verify-release-readiness.mjs",
     "verify:release": "npm run verify:hygiene && npm run verify:core && npm run verify:protocol:gates && npm run verify:release:readiness && npm run verify:docs:versions && npm run verify:package:contents && npm run pack:dry-run && npm run publish:dry-run",
     "pack:dry-run": "npm pack --dry-run",
@@ -228,7 +231,7 @@ async function verifyToolingSurface(files, findings) {
   // full URLs can still verify where releases land.
   const npmRegistryHost = "registry.npmjs.org";
   const repoHost = "github.com";
-  const repoPath = "Meshrix-Platform/Pactium";
+  const repoPath = "Sublica/Pactium";
   const sponsorHost = "github.com";
   const sponsorOwner = "Unka-Malloc";
   const expectedPublishConfig = {
@@ -238,19 +241,40 @@ async function verifyToolingSurface(files, findings) {
   };
   const expectedExports = {
     ".": {
-      types: "./src/index.d.ts",
-      import: "./src/index.js",
-      default: "./src/index.js"
+      types: "./dist/index.d.ts",
+      import: "./dist/index.js",
+      default: "./dist/index.js"
+    },
+    "./storage/memory": {
+      types: "./dist/storage/memory.d.ts",
+      import: "./dist/storage/memory.js",
+      default: "./dist/storage/memory.js"
+    },
+    "./storage/do-sqlite": {
+      types: "./dist/storage/do-sqlite.d.ts",
+      import: "./dist/storage/do-sqlite.js",
+      default: "./dist/storage/do-sqlite.js"
+    },
+    "./storage/d1": {
+      types: "./dist/storage/d1.d.ts",
+      import: "./dist/storage/d1.js",
+      default: "./dist/storage/d1.js"
+    },
+    "./storage/node-sqlite": {
+      types: "./dist/storage/node-sqlite.d.ts",
+      import: "./dist/storage/node-sqlite.js",
+      default: "./dist/storage/node-sqlite.js"
     },
     "./http": {
-      types: "./src/http.d.ts",
-      import: "./src/http.js",
-      default: "./src/http.js"
+      types: "./dist/http.d.ts",
+      import: "./dist/http.js",
+      default: "./dist/http.js"
     },
     "./package.json": "./package.json"
   };
   const expectedFiles = [
-    "src/",
+    "dist/",
+    "vectors/v1/",
     "bin/",
     "examples/",
     "CHANGELOG.md",
@@ -299,11 +323,12 @@ async function verifyToolingSurface(files, findings) {
   let originHost = "";
   let originPath = "";
   try {
-    const origin = execFileSync(
+    const rawOrigin = execFileSync(
       "git",
       ["remote", "get-url", "origin"],
       { cwd: root, encoding: "utf8" }
     ).trim();
+    const origin = rawOrigin.replace(/^gitvault::/i, "");
     const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(origin);
     const hasHelper = /^[a-z][a-z0-9+.-]*::/i.test(origin);
     const scp = !hasScheme && !hasHelper
@@ -409,6 +434,7 @@ async function verifyToolingSurface(files, findings) {
   }
   const expectedToolFiles = [
     "bin/pactium.mjs",
+    "scripts/generate-protocol-vectors.mjs",
     "scripts/prepare-release.mjs",
     "scripts/run-source-coverage.mjs",
     "scripts/update-published-doc-versions.mjs",
@@ -492,23 +518,30 @@ async function verifyToolingSurface(files, findings) {
 
 async function verifyDesignImplementationAnchors(findings) {
   const sourceText = await Promise.all([
-    "src/index.js",
-    "src/protocol/constants.js",
-    "src/protocol/hashing.js",
-    "src/canonical/value.js",
-    "src/storage/local-json-storage-port.js",
-    "src/storage/sqlite-capability.js",
-    "src/storage/sqlite-storage-port.js",
-    "src/storage/storage-port.js",
-    "src/ledger/transparency-log.js",
-    "src/index-engine/snapshot-merkle-index.js",
-    "src/core/pactium-core.js",
-    "src/proof/envelope.js",
-    "src/proof/bundle.js",
-    "src/repair/planner.js",
-    "src/maintenance/task-engine.js",
-    "src/quality/profile-runner.js",
-    "src/http.js",
+    "src/index.ts",
+    "src/protocol/constants.ts",
+    "src/protocol/hashing.ts",
+    "src/canonical/jcs.ts",
+    "src/canonical/cbor.ts",
+    "src/crypto/mldsa87.ts",
+    "src/crypto/envelope.ts",
+    "src/mpc/shamir.ts",
+    "src/mpc/blind-token.ts",
+    "src/dag/hash-dag.ts",
+    "src/snapshot/snapshot-proof.ts",
+    "src/storage/memory.ts",
+    "src/storage/do-sqlite.ts",
+    "src/storage/d1.ts",
+    "src/storage/node-sqlite.ts",
+    "src/ledger/transparency-log.ts",
+    "src/index-engine/snapshot-merkle-index.ts",
+    "src/core/pactium-core.ts",
+    "src/proof/envelope.ts",
+    "src/proof/bundle.ts",
+    "src/repair/planner.ts",
+    "src/maintenance/task-engine.ts",
+    "src/quality/profile-runner.ts",
+    "src/http.ts",
     "bin/pactium.mjs",
     "package.json"
   ].map(readText));
@@ -516,12 +549,12 @@ async function verifyDesignImplementationAnchors(findings) {
   const anchors = [
     {
       design: "Canonical Value",
-      code: ["canonicalEncode", "canonicalDecode", "protocolHash"],
+      code: ["canonicalEncode", "canonicalDecode", "cborEncode", "cborDecode", "protocolHash"],
       adr: "docs/adr/0016-use-pactium-canonical-json-values.md"
     },
     {
       design: "Storage Port",
-      code: ["createStoragePort", "createJsonStoragePort", "detectSqliteCapabilities", "putBlock", "getBlock"],
+      code: ["createMemoryStoragePort", "createDurableObjectSqliteStoragePort", "createD1StoragePort", "createNodeSqliteStoragePort", "putBlock", "getBlock"],
       adr: "docs/adr/0014-storage-port-with-local-backend.md"
     },
     {
@@ -702,31 +735,29 @@ async function verifyPublishWorkflow(findings) {
 async function verifyDocumentImplementationDrift(findings) {
   const packageJson = JSON.parse(await readText("package.json"));
   const sourceText = await Promise.all([
-    "src/protocol/constants.js",
-    "src/protocol/hashing.js",
-    "src/canonical/value.js",
-    "src/storage/local-json-storage-port.js",
-    "src/storage/sqlite-capability.js",
-    "src/storage/sqlite-storage-port.js",
-    "src/storage/storage-port.js",
-    "src/ledger/transparency-log.js",
-    "src/index-engine/snapshot-merkle-index.js",
-    "src/core/pactium-core.js",
-    "src/proof/envelope.js",
-    "src/proof/bundle.js",
-    "src/repair/planner.js",
-    "src/maintenance/task-engine.js",
-    "src/quality/profile-runner.js",
+    "src/protocol/constants.ts",
+    "src/protocol/hashing.ts",
+    "src/canonical/jcs.ts",
+    "src/storage/memory.ts",
+    "src/storage/do-sqlite.ts",
+    "src/storage/d1.ts",
+    "src/storage/node-sqlite.ts",
+    "src/ledger/transparency-log.ts",
+    "src/index-engine/snapshot-merkle-index.ts",
+    "src/core/pactium-core.ts",
+    "src/proof/envelope.ts",
+    "src/proof/bundle.ts",
+    "src/repair/planner.ts",
+    "src/maintenance/task-engine.ts",
+    "src/quality/profile-runner.ts",
     "package.json"
   ].map(readText));
   const code = sourceText.join("\n");
   const packageText = JSON.stringify(packageJson);
 
-  // Runtime constant and published declaration both carry literals that the
-  // release-preparation flow rewrites — pin them to the manifest version.
+  // Runtime constant carries a literal that the release-preparation flow checks.
   const versionPins = {
-    "src/protocol/constants.js": /PACTIUM_PACKAGE_VERSION\s*=\s*"([^"]+)"/,
-    "src/index.d.ts": /PACTIUM_PACKAGE_VERSION:\s*"([^"]+)"/
+    "src/protocol/constants.ts": /PACTIUM_PACKAGE_VERSION\s*=\s*"([^"]+)"/
   };
   for (const [file, pattern] of Object.entries(versionPins)) {
     const pinned = pattern.exec(await readText(file))?.[1];

@@ -1,4 +1,4 @@
-import { createPactium } from "../src/index.js";
+import { createPactium } from "../dist/index.js";
 
 const pactium = createPactium({ dataDir: "./.pactium" });
 

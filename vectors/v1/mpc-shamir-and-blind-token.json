@@ -1,0 +1,219 @@
+{
+  "protocol": "pactium.v1",
+  "vectorSet": "mpc-shamir-and-blind-token",
+  "shamir": {
+    "field": "gf256-0x11b",
+    "case2of3": {
+      "secretHex": "00112233445566778899aabbccddeeff0123456789abcdef0f1e2d3c4b5a6978",
+      "deterministicEntropyHex": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "split": {
+        "protocol": "pactium.v1",
+        "field": "gf256-0x11b",
+        "threshold": 2,
+        "totalShares": 3,
+        "secretLength": 32,
+        "commitmentRoot": "sha256:127de97a4440a4c5bca6aad22981d7732d0278c61cad9d55e9063d6c7c396f52",
+        "secretCommitment": "sha256:269afe89127356178ace3c11e4165d1a9d3edc871063839dd83e247ca174a39d",
+        "secretSaltBase64": "4krpobXfS6EpBZx7rI60L1v5NBmKgix94fWvjuxrZzo=",
+        "shares": [
+          {
+            "index": 1,
+            "threshold": 2,
+            "totalShares": 3,
+            "valueBase64": "bWnQBkHoGcXKfK3MmigoormyQ5WW64LvPJi+a7t3XEI=",
+            "saltBase64": "7h3pbq0gn9ZHmAoeXkPEVgmzy7lI05xyiyy+FXX3vMQ=",
+            "commitment": "sha256:f264fb14d1363f13d82333df468195ce5a48ad44c886fbdf2e458cd9bc2ba9d9",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 0,
+              "treeSize": 3,
+              "leafHash": "sha256:c016179fe999ccbefbb024c174f47bdaadf7be3f3c9b2d7ddf88dae6ccccd0f3",
+              "rootHash": "sha256:127de97a4440a4c5bca6aad22981d7732d0278c61cad9d55e9063d6c7c396f52",
+              "auditPath": [
+                "sha256:a9da6d9ff43b794a5503db9ead70c74e9df095cf813b5ae831642709d246a552",
+                "sha256:3d9ed42e4574ba8bdd1cbc855587ebee7831916cd851e95b5b9dc6e62e63a9e1"
+              ]
+            }
+          },
+          {
+            "index": 2,
+            "threshold": 2,
+            "totalShares": 3,
+            "valueBase64": "2uHdWU40mAgMSKRVYCx5RWoaSZi3K1PvaQkQkrAAAww=",
+            "saltBase64": "bLl302qRLjHmj7lwPmqXEbEz43XziN3SIC9Ynist06c=",
+            "commitment": "sha256:390f94e8d96e9649df3fb2208ffec762c3a41bda2f9f47c83bea7cae56741c31",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 1,
+              "treeSize": 3,
+              "leafHash": "sha256:a9da6d9ff43b794a5503db9ead70c74e9df095cf813b5ae831642709d246a552",
+              "rootHash": "sha256:127de97a4440a4c5bca6aad22981d7732d0278c61cad9d55e9063d6c7c396f52",
+              "auditPath": [
+                "sha256:c016179fe999ccbefbb024c174f47bdaadf7be3f3c9b2d7ddf88dae6ccccd0f3",
+                "sha256:3d9ed42e4574ba8bdd1cbc855587ebee7831916cd851e95b5b9dc6e62e63a9e1"
+              ]
+            }
+          },
+          {
+            "index": 3,
+            "threshold": 2,
+            "totalShares": 3,
+            "valueBase64": "t5kvbEuJ57pOraMiNtm/GNKLT2qoaxzvWo+DxUAtNjY=",
+            "saltBase64": "gUkYaNpRr7IqOvLiDv3DjtJDJeS89MLZgo/uytzFO5U=",
+            "commitment": "sha256:78525c6a852cd41f88f3ceff40310ddf5c735a83e1eef51a0f9b6f48bbed3fbf",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 2,
+              "treeSize": 3,
+              "leafHash": "sha256:3d9ed42e4574ba8bdd1cbc855587ebee7831916cd851e95b5b9dc6e62e63a9e1",
+              "rootHash": "sha256:127de97a4440a4c5bca6aad22981d7732d0278c61cad9d55e9063d6c7c396f52",
+              "auditPath": [
+                "sha256:d62f48590107b6e000be3e058c7e99bde32933e39f886ffc6aad2c8629cc3df4"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "case3of5": {
+      "secretHex": "cafebabedeadbeef0102030405060708",
+      "deterministicEntropyHex": "5555555555555555555555555555555555555555555555555555555555555555",
+      "split": {
+        "protocol": "pactium.v1",
+        "field": "gf256-0x11b",
+        "threshold": 3,
+        "totalShares": 5,
+        "secretLength": 16,
+        "commitmentRoot": "sha256:97d743c5d65052f0ab437121172c2ad2664a212cc848ef3f314125a64b0646ef",
+        "secretCommitment": "sha256:2e38a381ba9a5ea7c3e8666b1c31cd2a7411a5ab5a0ae5175c83caaf5ed661ce",
+        "secretSaltBase64": "dntB8vyNAwU0MK7xBIJjqJWWATaac0mhIzYFDNEpXcA=",
+        "shares": [
+          {
+            "index": 1,
+            "threshold": 3,
+            "totalShares": 5,
+            "valueBase64": "0aVTmzNK1Y5zABVJt1uUPQ==",
+            "saltBase64": "pPxGiC9x+7IVqDChUrQGrkefU2LYvWKq5OIcNTtOwwc=",
+            "commitment": "sha256:e77b6f4ec15486436a7a7f0046d6ba3e0fd810847538f76aac50c0569bb5b855",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 0,
+              "treeSize": 5,
+              "leafHash": "sha256:e0d04eddfc2c6cf4295d3fc08684824f599c0e68209158e1f48b199bbffc6107",
+              "rootHash": "sha256:97d743c5d65052f0ab437121172c2ad2664a212cc848ef3f314125a64b0646ef",
+              "auditPath": [
+                "sha256:d5fa78f667ad69c2b45f75e97d6c739c140afc902c10b72779998a4a04c43ee7",
+                "sha256:5d8fee3581864003ffbba9a38af73d9ff5536ffea1e8e32685b8eea7a22eeff9",
+                "sha256:0a09c964b56065db48ae808ed773d5df289351bf579dbe3144d0a6b39cd3397d"
+              ]
+            }
+          },
+          {
+            "index": 2,
+            "threshold": 3,
+            "totalShares": 5,
+            "valueBase64": "v3OPtLHewYjIXqncLI38IA==",
+            "saltBase64": "8dM0MRt923VCe2sKdid2tHsSUA6c1Uq3XRtm7vBHBVc=",
+            "commitment": "sha256:8fe79224917431d8c6a03784e74693907ec6630edacc0d8471138003a46a2ecc",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 1,
+              "treeSize": 5,
+              "leafHash": "sha256:d5fa78f667ad69c2b45f75e97d6c739c140afc902c10b72779998a4a04c43ee7",
+              "rootHash": "sha256:97d743c5d65052f0ab437121172c2ad2664a212cc848ef3f314125a64b0646ef",
+              "auditPath": [
+                "sha256:e0d04eddfc2c6cf4295d3fc08684824f599c0e68209158e1f48b199bbffc6107",
+                "sha256:5d8fee3581864003ffbba9a38af73d9ff5536ffea1e8e32685b8eea7a22eeff9",
+                "sha256:0a09c964b56065db48ae808ed773d5df289351bf579dbe3144d0a6b39cd3397d"
+              ]
+            }
+          },
+          {
+            "index": 3,
+            "threshold": 3,
+            "totalShares": 5,
+            "valueBase64": "pChmkVw5qum6XL+RntBvFQ==",
+            "saltBase64": "MQOkarmNtcfC5TvlWrOD6ZqDesLFfjmLpn6pddLcKQQ=",
+            "commitment": "sha256:f27ab5cc1b8919ea316fc07676d4a78af7e6c91e0df665ee7afac1a04528fcd1",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 2,
+              "treeSize": 5,
+              "leafHash": "sha256:9e1a38ec339c344bd0b83c4b40d6e454340f1d29e71a651c030285cbfc022285",
+              "rootHash": "sha256:97d743c5d65052f0ab437121172c2ad2664a212cc848ef3f314125a64b0646ef",
+              "auditPath": [
+                "sha256:3276bd084a2feb3fe76bf2c4a3335ae354c0de3879b001d1d90eedfffb862a1a",
+                "sha256:742f864786354e67c394ee8fd951d928f93b7df9aced7d86d21dba87d1762e43",
+                "sha256:0a09c964b56065db48ae808ed773d5df289351bf579dbe3144d0a6b39cd3397d"
+              ]
+            }
+          },
+          {
+            "index": 4,
+            "threshold": 3,
+            "totalShares": 5,
+            "valueBase64": "NxMNsY7l0oM8wWK8FM/fSw==",
+            "saltBase64": "CzPHBjK7dgStCU4OWS1806NDrpeWSFF2/EyxDO0zcl4=",
+            "commitment": "sha256:0a24985462be48034e0c281e34be90175fd3c7f523942a3966adf3344faa1a27",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 3,
+              "treeSize": 5,
+              "leafHash": "sha256:3276bd084a2feb3fe76bf2c4a3335ae354c0de3879b001d1d90eedfffb862a1a",
+              "rootHash": "sha256:97d743c5d65052f0ab437121172c2ad2664a212cc848ef3f314125a64b0646ef",
+              "auditPath": [
+                "sha256:9e1a38ec339c344bd0b83c4b40d6e454340f1d29e71a651c030285cbfc022285",
+                "sha256:742f864786354e67c394ee8fd951d928f93b7df9aced7d86d21dba87d1762e43",
+                "sha256:0a09c964b56065db48ae808ed773d5df289351bf579dbe3144d0a6b39cd3397d"
+              ]
+            }
+          },
+          {
+            "index": 5,
+            "threshold": 3,
+            "totalShares": 5,
+            "valueBase64": "LEjklGMCueJOw3TxppJMfg==",
+            "saltBase64": "om0HjuqrryJzLmn+UeqZCItc9tweZ9UlriX9f4GmIAM=",
+            "commitment": "sha256:40d0a4bcf8f2fee31795816dbf416ddff749a490b6d07f4418c938a3fa11ea5c",
+            "inclusionProof": {
+              "protocol": "pactium.v1",
+              "proofType": "ledger.inclusion.audit-path",
+              "index": 4,
+              "treeSize": 5,
+              "leafHash": "sha256:0a09c964b56065db48ae808ed773d5df289351bf579dbe3144d0a6b39cd3397d",
+              "rootHash": "sha256:97d743c5d65052f0ab437121172c2ad2664a212cc848ef3f314125a64b0646ef",
+              "auditPath": [
+                "sha256:741ec3f973ddae1f6a0781010a1a0e1e2d3590fba84371e3e4ccf29643d8b4a0"
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "blindWriteToken": {
+    "epochSecretHex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "ledgerId": "blind-room-001",
+    "epoch": 3,
+    "epochAuthKeyHex": "e40b41444f3a34076be6af3024e9ea3fba20357fdeda362166805e488d7e9cd2",
+    "stateRoot": "sha256:3be478bb9df3368447f80180af6f4b2256b12da35789e04f1ca001caa63020cb",
+    "payloadCid": "cid:sha256:c19b0be1313fdddf13afefd374af8c7735846d7a6c7ae9613cd8ce853a0a615a",
+    "nonce": "n-20260615-001",
+    "token": {
+      "v": 1,
+      "ledgerId": "blind-room-001",
+      "epoch": 3,
+      "stateRoot": "sha256:3be478bb9df3368447f80180af6f4b2256b12da35789e04f1ca001caa63020cb",
+      "payloadCid": "cid:sha256:c19b0be1313fdddf13afefd374af8c7735846d7a6c7ae9613cd8ce853a0a615a",
+      "nonce": "n-20260615-001",
+      "mac": "eb31192e9823c1d1839ff78951824634f66bdfcbc433dde452eee39c4e97e043"
+    }
+  }
+}

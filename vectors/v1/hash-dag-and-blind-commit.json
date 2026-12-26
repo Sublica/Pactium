@@ -1,0 +1,121 @@
+{
+  "protocol": "pactium.v1",
+  "vectorSet": "hash-dag-and-blind-commit",
+  "ledgerId": "blind-dag-001",
+  "epoch0SecretHex": "7777777777777777777777777777777777777777777777777777777777777777",
+  "epoch0AuthKeyHex": "e366c8d904a98a33866b91441e657fd4146b435ed303c33ff267bfbcfd340344",
+  "commits": {
+    "genesis": {
+      "protocol": "pactium.v1",
+      "kind": "pactium.blind-commit",
+      "ledgerId": "blind-dag-001",
+      "epoch": 0,
+      "seq": 0,
+      "parentHashes": [],
+      "payloadCid": "cid:sha256:ff487e34e6928e8e34686765d32c83dda87775a6cc6d8a6099dbbfed80c21c67",
+      "payloadBytes": 18,
+      "stateRoot": "sha256:0d2afa5f3f9ef126fe62d8206c76f1f5920191ae908b2eec9a49526e48a76837",
+      "createdAt": "2026-06-15T12:00:00.000Z",
+      "commitId": "bc_48aa7b92c5ed384c48459bc17d27b601",
+      "commitHash": "sha256:48aa7b92c5ed384c48459bc17d27b6017cec93005990d14e62103b7784bc2ccf",
+      "blindToken": {
+        "v": 1,
+        "ledgerId": "blind-dag-001",
+        "epoch": 0,
+        "stateRoot": "sha256:0d2afa5f3f9ef126fe62d8206c76f1f5920191ae908b2eec9a49526e48a76837",
+        "payloadCid": "cid:sha256:ff487e34e6928e8e34686765d32c83dda87775a6cc6d8a6099dbbfed80c21c67",
+        "nonce": "g-0",
+        "mac": "ae81496e58bc27d64ad6ab36763b40b25531c98fc87ab088f685a56213c3f2d5"
+      }
+    },
+    "branchA": {
+      "protocol": "pactium.v1",
+      "kind": "pactium.blind-commit",
+      "ledgerId": "blind-dag-001",
+      "epoch": 0,
+      "seq": 1,
+      "parentHashes": [
+        "sha256:48aa7b92c5ed384c48459bc17d27b6017cec93005990d14e62103b7784bc2ccf"
+      ],
+      "payloadCid": "cid:sha256:9a6b8e9471460000062ed56ab54d4d296031114bca44f4e085d37c23dddc3ce9",
+      "payloadBytes": 19,
+      "stateRoot": "sha256:b18bcc124ac3327889e2e7d613e8774a72ee8769dc65be7b08d3800d9e750b7c",
+      "createdAt": "2026-06-15T12:00:01.000Z",
+      "commitId": "bc_2e433efaf9813004e095ce9212edc456",
+      "commitHash": "sha256:2e433efaf9813004e095ce9212edc456b873a416ee5cdc7b567f56fb8da6bdcc",
+      "blindToken": {
+        "v": 1,
+        "ledgerId": "blind-dag-001",
+        "epoch": 0,
+        "stateRoot": "sha256:b18bcc124ac3327889e2e7d613e8774a72ee8769dc65be7b08d3800d9e750b7c",
+        "payloadCid": "cid:sha256:9a6b8e9471460000062ed56ab54d4d296031114bca44f4e085d37c23dddc3ce9",
+        "nonce": "a-1",
+        "mac": "e9d975b19b9f288163ea4e6b47d3147928449fa983de9c3eef9f7ccdf42889af"
+      }
+    },
+    "branchB": {
+      "protocol": "pactium.v1",
+      "kind": "pactium.blind-commit",
+      "ledgerId": "blind-dag-001",
+      "epoch": 0,
+      "seq": 1,
+      "parentHashes": [
+        "sha256:48aa7b92c5ed384c48459bc17d27b6017cec93005990d14e62103b7784bc2ccf"
+      ],
+      "payloadCid": "cid:sha256:25c83cc44859815e58986522236e6e32548a529a50f1113d272c9845856383b1",
+      "payloadBytes": 19,
+      "stateRoot": "sha256:b980c86e6e20dda2fe9b887445a7c9a068397a0ba5140570f213c918e250bea9",
+      "createdAt": "2026-06-15T12:00:02.000Z",
+      "commitId": "bc_d7834c23ee82c25a1fcb14f5be823f69",
+      "commitHash": "sha256:d7834c23ee82c25a1fcb14f5be823f69a16fee3a784f39d97cb46a1eecd352f0",
+      "blindToken": {
+        "v": 1,
+        "ledgerId": "blind-dag-001",
+        "epoch": 0,
+        "stateRoot": "sha256:b980c86e6e20dda2fe9b887445a7c9a068397a0ba5140570f213c918e250bea9",
+        "payloadCid": "cid:sha256:25c83cc44859815e58986522236e6e32548a529a50f1113d272c9845856383b1",
+        "nonce": "b-1",
+        "mac": "925a4d8d14a96318065f363ff6c48fc9952d47c47b3632b2058cc9338d79e240"
+      }
+    },
+    "mergeCommit": {
+      "protocol": "pactium.v1",
+      "kind": "pactium.blind-commit",
+      "ledgerId": "blind-dag-001",
+      "epoch": 0,
+      "seq": 2,
+      "parentHashes": [
+        "sha256:2e433efaf9813004e095ce9212edc456b873a416ee5cdc7b567f56fb8da6bdcc",
+        "sha256:d7834c23ee82c25a1fcb14f5be823f69a16fee3a784f39d97cb46a1eecd352f0"
+      ],
+      "payloadCid": "cid:sha256:75f5f2514d1b0a0898c0e51332d4fd40ee2ae5502312c0699892f8c55da02488",
+      "payloadBytes": 19,
+      "stateRoot": "sha256:eeef6555198c0a95ae4b30b9040d90cdcfb2f57cae6c815556a6a3bbf7aa48ed",
+      "createdAt": "2026-06-15T12:00:03.000Z",
+      "commitId": "bc_5eb462c7c1b03860cc0d9d9a3c787cea",
+      "commitHash": "sha256:5eb462c7c1b03860cc0d9d9a3c787cea2bfc0f2f1fc08d11dbd3258658dab2df",
+      "blindToken": {
+        "v": 1,
+        "ledgerId": "blind-dag-001",
+        "epoch": 0,
+        "stateRoot": "sha256:eeef6555198c0a95ae4b30b9040d90cdcfb2f57cae6c815556a6a3bbf7aa48ed",
+        "payloadCid": "cid:sha256:75f5f2514d1b0a0898c0e51332d4fd40ee2ae5502312c0699892f8c55da02488",
+        "nonce": "m-2",
+        "mac": "92f15f2d73c4085ebcb078335c9ce5df2d48339cae9af73c32ca4d8ba72decc1"
+      }
+    }
+  },
+  "expectedHeads": [
+    "sha256:5eb462c7c1b03860cc0d9d9a3c787cea2bfc0f2f1fc08d11dbd3258658dab2df"
+  ],
+  "splitViewAttack": {
+    "trustedHeadHashes": [
+      "sha256:2e433efaf9813004e095ce9212edc456b873a416ee5cdc7b567f56fb8da6bdcc"
+    ],
+    "maliciousCommits": [
+      "sha256:48aa7b92c5ed384c48459bc17d27b6017cec93005990d14e62103b7784bc2ccf",
+      "sha256:d7834c23ee82c25a1fcb14f5be823f69a16fee3a784f39d97cb46a1eecd352f0"
+    ],
+    "expectedFindingCode": "dag_split_view_detected"
+  }
+}

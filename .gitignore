@@ -35,6 +35,7 @@ crash-*
 
 # Java / Rust / Node build outputs
 node_modules/
+/dist/
 
 # Generated archives / binaries
 *.app

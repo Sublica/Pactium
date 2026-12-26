@@ -1,192 +1,181 @@
 {
-  "protocol": "pactium.v0.3",
+  "protocol": "pactium.v1",
   "canonical": {
     "stableA": "{\"a\":[1,null,\"value\"],\"bytes\":{\"$bytes\":\"cGFjdGl1bS1wcm9vZi12ZWN0b3I=\"},\"z\":true}",
     "stableB": "{\"a\":[1,null,\"value\"],\"bytes\":{\"$bytes\":\"cGFjdGl1bS1wcm9vZi12ZWN0b3I=\"},\"z\":true}",
     "equal": true
   },
   "hashDomains": {
-    "intent": "sha256:11674803d7e4d8af22f760449a21d4d416c64e5e5145343bd2dbe5d086a243da",
-    "outcome": "sha256:0935bed7d0a88190356e9d5077ea7f59c2fa97aebd9faddd37b7b4b23f1811c7",
+    "intent": "sha256:c0da1990726b564231cbf6161d0fdc39434ef867856dafb96888395acb574f4b",
+    "outcome": "sha256:3099c830cc1d4a295fa10d87e81ecc5cee804a62eaf3a5326d74b1f37fd3b55b",
     "separated": true
   },
   "ledger": {
-    "emptyTreeHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "emptyTreeHash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "leafHashes": [
-      "4631e7b5e7f04c88422721e315cee203da617a2195f75cde8ec16cb8ba9d6f3f",
-      "ca86bad91ec602b5e999080168212dd1097ccd93b60ba66d1fe716e8e398ddd3"
+      "sha256:11c467a7a8f0e89d88f2dccbbbd5c79089b419a766de84c586b5f681a27bafff",
+      "sha256:7df54e49313f434d8de737e1ea66b024c2c6029cd696c04ffdcbe0c2a195f083"
     ],
     "head": {
-      "protocol": "pactium.v0.3",
+      "protocol": "pactium.v1",
       "size": 2,
-      "rootHash": "ab1facd2de8374ecfc88708f6e813d6334f939c295b412f772a18899eed4c933"
+      "rootHash": "sha256:b5c5b5b66a489fbfa799a2817b4557ade573354bc2b86bb112d4ac6f34385314"
     },
     "inclusion": {
-      "protocol": "pactium.v0.3",
+      "protocol": "pactium.v1",
       "proofType": "ledger.inclusion.audit-path",
       "index": 1,
-      "size": 2,
-      "leafHash": "ca86bad91ec602b5e999080168212dd1097ccd93b60ba66d1fe716e8e398ddd3",
-      "leaf": {
-        "protocol": "pactium.v0.3",
-        "index": 1,
-        "factType": "operation.outcome",
-        "factCid": "cid:sha256:2222",
-        "factHash": "sha256:2222",
-        "timestamp": "2026-01-01T00:00:01.000Z"
-      },
+      "treeSize": 2,
+      "leafHash": "sha256:7df54e49313f434d8de737e1ea66b024c2c6029cd696c04ffdcbe0c2a195f083",
+      "rootHash": "sha256:b5c5b5b66a489fbfa799a2817b4557ade573354bc2b86bb112d4ac6f34385314",
       "auditPath": [
-        {
-          "side": "left",
-          "hash": "4631e7b5e7f04c88422721e315cee203da617a2195f75cde8ec16cb8ba9d6f3f"
-        }
-      ],
-      "rootHash": "ab1facd2de8374ecfc88708f6e813d6334f939c295b412f772a18899eed4c933",
-      "headRef": ""
+        "sha256:11c467a7a8f0e89d88f2dccbbbd5c79089b419a766de84c586b5f681a27bafff"
+      ]
     },
     "consistency": {
-      "protocol": "pactium.v0.3",
+      "protocol": "pactium.v1",
       "proofType": "ledger.consistency.audit-path",
-      "oldSize": 1,
-      "newSize": 2,
-      "oldRootHash": "4631e7b5e7f04c88422721e315cee203da617a2195f75cde8ec16cb8ba9d6f3f",
-      "newRootHash": "ab1facd2de8374ecfc88708f6e813d6334f939c295b412f772a18899eed4c933",
-      "auditPath": [
-        "ca86bad91ec602b5e999080168212dd1097ccd93b60ba66d1fe716e8e398ddd3"
-      ],
-      "oldHeadRef": "",
-      "newHeadRef": "",
-      "proofHash": "sha256:6bdc2643e815f58b3d2ec0784c40d0507b4a98117d2f18790d6a871773efffaf"
+      "firstSize": 1,
+      "secondSize": 2,
+      "firstRootHash": "sha256:11c467a7a8f0e89d88f2dccbbbd5c79089b419a766de84c586b5f681a27bafff",
+      "secondRootHash": "sha256:b5c5b5b66a489fbfa799a2817b4557ade573354bc2b86bb112d4ac6f34385314",
+      "consistencyPath": [
+        "sha256:7df54e49313f434d8de737e1ea66b024c2c6029cd696c04ffdcbe0c2a195f083"
+      ]
     },
     "runtimeInclusionOk": true,
     "runtimeConsistencyOk": true
   },
   "index": {
-    "root": "cid:sha256:bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
+    "root": "cid:sha256:593b2bd93f76d1fadb06caba0142ec3cd7a28c6be4e17e887db0c5e5053f0043",
+    "chunkBoundaries": [
+      {
+        "startKey": "alpha",
+        "endKey": "omega",
+        "count": 2,
+        "rootHash": "sha256:bf072b71defc97b7112f3224daab8a4f0746bd8d5385d2e529c95ddb48384d8b",
+        "cid": "cid:sha256:593b2bd93f76d1fadb06caba0142ec3cd7a28c6be4e17e887db0c5e5053f0043"
+      }
+    ],
     "membership": {
-      "protocol": "pactium.v0.3",
+      "protocol": "pactium.v1",
+      "engine": "pactium.verifiable-index-engine",
       "proofType": "index.membership.prolly-path",
       "domain": "vector",
-      "indexRoot": "cid:sha256:bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
-      "rootHash": "bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
+      "root": "cid:sha256:593b2bd93f76d1fadb06caba0142ec3cd7a28c6be4e17e887db0c5e5053f0043",
+      "rootHash": "sha256:bf072b71defc97b7112f3224daab8a4f0746bd8d5385d2e529c95ddb48384d8b",
       "key": "alpha",
       "entry": {
         "key": "alpha",
-        "valueRef": "ref:alpha",
-        "valueHash": "sha256:77791d54a12d4d26c8ced3708c96beb93a13baddf1c6173b29634f628203e7b5",
-        "metadata": {}
+        "valueHash": "sha256:4a574de712dc23484ff9c0a11e0fac589c4bf9d95b2d6170907829530b622874",
+        "valueRef": "ref:alpha"
       },
-      "leafHash": "94604261b9fcd0bb5f4c8bb5e0bafac3b13fd7b7a143b52b3ee968a25e51c930",
-      "leafRoot": "cid:sha256:bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
-      "leafRootHash": "bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
-      "leafNode": {
-        "keyRange": {
-          "max": "omega",
-          "min": "alpha"
-        },
-        "count": 2,
-        "entries": [
-          {
-            "key": "alpha",
-            "valueRef": "ref:alpha",
-            "valueHash": "sha256:77791d54a12d4d26c8ced3708c96beb93a13baddf1c6173b29634f628203e7b5",
-            "metadata": {}
-          },
-          {
-            "key": "omega",
-            "valueRef": "ref:omega",
-            "valueHash": "sha256:66e142434d36018807627d20b61ff387918788f092aab73aa5112d29b98540cb",
-            "metadata": {}
-          }
-        ],
-        "splitter": {
-          "algorithm": "pactium-cdc-boundary",
-          "boundaryMask": 63,
-          "maxEntries": 128,
-          "minEntries": 32,
-          "targetEntries": 64
+      "path": [
+        {
+          "count": 2,
+          "domain": "vector",
+          "endKey": "omega",
+          "engine": "pactium.verifiable-index-engine",
+          "entries": [
+            {
+              "key": "alpha",
+              "valueHash": "sha256:4a574de712dc23484ff9c0a11e0fac589c4bf9d95b2d6170907829530b622874",
+              "valueRef": "ref:alpha"
+            },
+            {
+              "key": "omega",
+              "valueHash": "sha256:a5c263a6296ef9ba29d9e2b1aa51fbf1f6de01b8f267e52bcbca0464731f530a",
+              "valueRef": "ref:omega"
+            }
+          ],
+          "level": 0,
+          "nodeHash": "sha256:bf072b71defc97b7112f3224daab8a4f0746bd8d5385d2e529c95ddb48384d8b",
+          "protocol": "pactium.v1",
+          "startKey": "alpha",
+          "cid": "cid:sha256:593b2bd93f76d1fadb06caba0142ec3cd7a28c6be4e17e887db0c5e5053f0043"
         }
-      },
-      "descriptorTable": [],
-      "path": []
+      ]
     },
     "nonMembership": {
-      "protocol": "pactium.v0.3",
+      "protocol": "pactium.v1",
+      "engine": "pactium.verifiable-index-engine",
       "proofType": "index.non-membership.compact-prolly-boundary",
       "domain": "vector",
-      "indexRoot": "cid:sha256:bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
-      "rootHash": "bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
+      "root": "cid:sha256:593b2bd93f76d1fadb06caba0142ec3cd7a28c6be4e17e887db0c5e5053f0043",
+      "rootHash": "sha256:bf072b71defc97b7112f3224daab8a4f0746bd8d5385d2e529c95ddb48384d8b",
       "key": "middle",
-      "leafRoot": "cid:sha256:bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
-      "leafRootHash": "bb90fdffd7818f5e1ee51c25847330b65051d3e4ea936deb5f9f32c6d4a583f1",
-      "leafNode": {
-        "keyRange": {
-          "max": "omega",
-          "min": "alpha"
-        },
-        "count": 2,
-        "entries": [
+      "empty": false,
+      "leftKey": "alpha",
+      "rightKey": "omega",
+      "boundaryPaths": [
+        [
           {
-            "key": "alpha",
-            "valueRef": "ref:alpha",
-            "valueHash": "sha256:77791d54a12d4d26c8ced3708c96beb93a13baddf1c6173b29634f628203e7b5",
-            "metadata": {}
-          },
-          {
-            "key": "omega",
-            "valueRef": "ref:omega",
-            "valueHash": "sha256:66e142434d36018807627d20b61ff387918788f092aab73aa5112d29b98540cb",
-            "metadata": {}
+            "count": 2,
+            "domain": "vector",
+            "endKey": "omega",
+            "engine": "pactium.verifiable-index-engine",
+            "entries": [
+              {
+                "key": "alpha",
+                "valueHash": "sha256:4a574de712dc23484ff9c0a11e0fac589c4bf9d95b2d6170907829530b622874",
+                "valueRef": "ref:alpha"
+              },
+              {
+                "key": "omega",
+                "valueHash": "sha256:a5c263a6296ef9ba29d9e2b1aa51fbf1f6de01b8f267e52bcbca0464731f530a",
+                "valueRef": "ref:omega"
+              }
+            ],
+            "level": 0,
+            "nodeHash": "sha256:bf072b71defc97b7112f3224daab8a4f0746bd8d5385d2e529c95ddb48384d8b",
+            "protocol": "pactium.v1",
+            "startKey": "alpha",
+            "cid": "cid:sha256:593b2bd93f76d1fadb06caba0142ec3cd7a28c6be4e17e887db0c5e5053f0043"
           }
-        ],
-        "splitter": {
-          "algorithm": "pactium-cdc-boundary",
-          "boundaryMask": 63,
-          "maxEntries": 128,
-          "minEntries": 32,
-          "targetEntries": 64
-        }
-      },
-      "descriptorTable": [],
-      "path": [],
-      "leftBoundary": "alpha",
-      "rightBoundary": "omega"
+        ]
+      ]
     },
     "membershipOk": true,
     "nonMembershipOk": true,
     "deterministicChunkFixture": {
-      "root": "cid:sha256:29a526ef29c4979cb3c0cd37accc464bb752567c22addff09dcaa48605ee2414",
-      "rootHash": "29a526ef29c4979cb3c0cd37accc464bb752567c22addff09dcaa48605ee2414",
-      "height": 1,
+      "root": "cid:sha256:dc17f46a42edcdf59bd9175232e362708f21395932e94288887119353f3b98f0",
+      "rootHash": "sha256:cf3f64708dd015c1a9e715930cbf49bb9fd8f49a5eeac2eeb8aacd075c35ed29",
+      "height": 2,
       "count": 384,
       "keyRange": {
-        "max": "fixture:0383",
-        "min": "fixture:0000"
+        "min": "fixture:0000",
+        "max": "fixture:0383"
       },
       "chunkBoundaries": [
         {
           "startKey": "fixture:0000",
-          "endKey": "fixture:0111",
-          "count": 112,
-          "rootHash": "a3b012c8eced5fa666a79ef3bc8ab83268d22eed796f222fcb6223346dc84785"
-        },
-        {
-          "startKey": "fixture:0112",
-          "endKey": "fixture:0239",
+          "endKey": "fixture:0127",
           "count": 128,
-          "rootHash": "f78bff3dc11b2037b759989919c125809a8f00184c56136b41c7ad08d32e15c8"
+          "rootHash": "sha256:8880214c58423a47ae26db335efe36b4fc57c352d5cbfca74a1dd64f127aad20"
         },
         {
-          "startKey": "fixture:0240",
-          "endKey": "fixture:0367",
-          "count": 128,
-          "rootHash": "657371ca0336f5aae8f32e2f178d4a07c79dcbeaf3fb02f780dd99405839bd6d"
+          "startKey": "fixture:0128",
+          "endKey": "fixture:0211",
+          "count": 84,
+          "rootHash": "sha256:76d681e8cc5ec5a505f9ded85a17a9078f286cbae4af5707d61f7195ed52eb9b"
         },
         {
-          "startKey": "fixture:0368",
+          "startKey": "fixture:0212",
+          "endKey": "fixture:0256",
+          "count": 45,
+          "rootHash": "sha256:89a39e40532761c379069f1fbc589a190cebb067c055d1194c215feb3f0137b6"
+        },
+        {
+          "startKey": "fixture:0257",
+          "endKey": "fixture:0330",
+          "count": 74,
+          "rootHash": "sha256:fdcbdfcb550bd49a3321da1dcff62e9f76362f73ebba08190ebfddf59f76f4aa"
+        },
+        {
+          "startKey": "fixture:0331",
           "endKey": "fixture:0383",
-          "count": 16,
-          "rootHash": "1ced04fe5644d0f26fc35ea9fe10d09b95a2cca688d51e8ab25da36eddfe2654"
+          "count": 53,
+          "rootHash": "sha256:337b28cf307b31ab22ed4d8736e30b1240a575402384fbdeba5fbf06d5e28947"
         }
       ]
     }

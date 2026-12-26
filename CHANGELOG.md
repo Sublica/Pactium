@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+Pure TypeScript `pactium.v1` substrate release with post-quantum ML-DSA-87 envelopes, parameterized `ProofPolicyConfig` engine, Hash-DAG blind commitments, MPC threshold primitives, verifiable snapshot compaction, cross-language golden vectors, and thin edge/Node `StoragePort` adapters.
+
+### Breaking Changes
+
+- Protocol upgraded to `pactium.v1` (`schema: pactium.v1.schema.latest`, `cryptoSuite: pq-mldsa87-v1`, FIPS 204 `ml-dsa-87`). Legacy `pactium.v0.3` and Ed25519 signing/verification paths are removed.
+- Core `pactium` entrypoint is now 100% pure TypeScript with zero `node:fs` / `node:path` / `node:async_hooks` / `node:crypto` imports and runs identically on Cloudflare Workers (`workerd`), Node.js 22/24/26, and containers.
+- Durable storage backends moved to explicit subpath exports: `pactium/storage/memory`, `pactium/storage/do-sqlite`, `pactium/storage/d1`, and `pactium/storage/node-sqlite`.
+- Canonical repository moved to `Sublica/Pactium`.
+
+### Added
+
+- Strict RFC 8785 JCS enforcing Unicode NFC on both object keys and string values, safe integers only, and duplicate/post-NFC collision rejection, alongside RFC 8949 §4.2 deterministic CBOR (`cborEncode`, `cborDecode`).
+- Parameterized `ProofPolicyConfig` engine supporting `payloadMode` (`"blind_commitment"` | `"structured_fact"`), `topologyMode` (`"hash_dag"` | `"linear"`), `quorumPolicy` (`"single"` | `"roles"` | `"threshold"`), and `snapshotPolicy`.
+- Unified post-quantum `SignedEnvelope` (`v: 1`, `pq-mldsa87-v1`, 1–4 unique `(alg, keyId)` ML-DSA-87 signatures via `@noble/post-quantum`) and `SignedReceipt`.
+- MPC primitives: Shamir GF(256) (`0x11b`) secret sharing with Merkle share commitments (`splitSecret`, `verifyShareCommitment`, `combineShares`) and HKDF/HMAC-SHA256 epoch-derived blind membership write tokens (`deriveEpochAuthKey`, `deriveEpochBlindToken`, `verifyEpochBlindToken`).
+- Multi-parent causal Hash-DAG commitments (`BlindCommit`, `computeDagMergeStateRoot`, `verifyDagConsistency` with split-view and equivocation detection).
+- Verifiable snapshot compaction (`SnapshotProof`, `createSnapshotProof`, `verifySnapshotProof`, `commitSnapshot`) validating `(prevStateRoot, deltaMerkleRoot, nextStateRoot)` and RFC 6962 consistency/inclusion proofs prior to pruning intermediate deltas.
+- Official thin `StoragePort` adapters for Cloudflare Durable Objects `SqlStorage` (`pactium/storage/do-sqlite`), Cloudflare D1 `batch()` (`pactium/storage/d1`), and Node built-in `node:sqlite` (`pactium/storage/node-sqlite`).
+- Cross-language golden test vectors under `vectors/v1/` (`CONTRACT.md`, `canonical-jcs.json`, `canonical-cbor.json`, `signed-envelope.json`, `mpc-shamir-and-blind-token.json`, `hash-dag-and-blind-commit.json`, `snapshot-proof.json`).
+
 ## [0.8.5] - 2026-11-27
 
 Declare Node.js 26 LTS support and specify gate evidence payload mapping.

@@ -4,7 +4,7 @@
  * Demonstrates exporting a portable proof bundle from a recorded operation
  * and verifying it without access to local Pactium storage.
  */
-import { createPactium, verifyProofBundle } from "../src/index.js";
+import { createPactium, verifyProofBundle } from "../dist/index.js";
 
 const pactium = createPactium({ dataDir: "./.pactium" });
 

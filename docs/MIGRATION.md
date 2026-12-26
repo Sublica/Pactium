@@ -26,9 +26,9 @@ During the `0.x` series, minor versions may include breaking changes. The protoc
 
 ## Data Directory Compatibility
 
-### Current protocol/data format: v0.3
+### Current protocol/data format: pactium.v1
 
-Pactium 0.8.x uses the `pactium.v0.3` protocol, normalized runtime-state layout, and `pactium.sqlite.v2.br1` SQLite format. Key constraints:
+Pactium 1.0.x uses the `pactium.v1` protocol (`pq-mldsa87-v1`, FIPS 204 ML-DSA-87), strict RFC 8785 JCS with Unicode NFC on keys and strings, RFC 8949 deterministic CBOR, and thin subpath `StoragePort` adapters (`pactium/storage/memory`, `pactium/storage/do-sqlite`, `pactium/storage/d1`, `pactium/storage/node-sqlite`). Key constraints:
 
 - **Fresh current directories only** -- Pactium does not read, dual-write, or migrate non-current formats
 - **Latest schema only** -- there is no support for loading older schema versions
@@ -49,7 +49,7 @@ Pactium intentionally does not include automatic migration. Data directories are
 
 | Pactium version | Node.js requirement |
 | --- | --- |
-| 0.8.x | `^22.0.0 \|\| ^24.0.0 \|\| ^26.0.0` |
+| 1.0.x | `^22.0.0 \|\| ^24.0.0 \|\| ^26.0.0` |
 
 Pactium is pure ESM. It cannot be loaded via `require()`. If your project uses CommonJS, use dynamic `import()`:
 
@@ -101,7 +101,7 @@ New host-neutral helpers (canonical-safe projection, data-directory preflight, c
 2. Call the Pactium export as the authoritative implementation.
 3. Keep any superseded host-local wrapper only as a Deprecated delegate until the host's next major release removes it.
 
-Pactium itself does not retain host-specific compatibility shims. See [Contributing: Host Capability Intake Workflow](https://github.com/Meshrix-Platform/Pactium/blob/stable/CONTRIBUTING.md#host-capability-intake-workflow).
+Pactium itself does not retain host-specific compatibility shims. See [Contributing: Host Capability Intake Workflow](https://github.com/Sublica/Pactium/blob/stable/CONTRIBUTING.md#host-capability-intake-workflow).
 
 ## Breaking Change Announcements
 

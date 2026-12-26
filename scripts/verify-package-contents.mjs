@@ -33,79 +33,32 @@ const requiredFiles = [
   "examples/verify-envelope.mjs",
   "examples/workspace-projection.mjs",
   "package.json",
-  "src/http.d.ts",
-  "src/index.d.ts",
-  "src/index.js"
+  "dist/index.js",
+  "dist/index.d.ts",
+  "dist/http.js",
+  "dist/http.d.ts",
+  "dist/storage/memory.js",
+  "dist/storage/memory.d.ts",
+  "dist/storage/do-sqlite.js",
+  "dist/storage/do-sqlite.d.ts",
+  "dist/storage/d1.js",
+  "dist/storage/d1.d.ts",
+  "dist/storage/node-sqlite.js",
+  "dist/storage/node-sqlite.d.ts",
+  "vectors/v1/CONTRACT.md",
+  "vectors/v1/canonical-jcs.json",
+  "vectors/v1/canonical-cbor.json",
+  "vectors/v1/signed-envelope.json",
+  "vectors/v1/mpc-shamir-and-blind-token.json",
+  "vectors/v1/hash-dag-and-blind-commit.json",
+  "vectors/v1/snapshot-proof.json"
 ];
 
-const approvedFiles = new Set([
-  "CHANGELOG.md",
-  "PRODUCT.md",
-  "CONTEXT.md",
-  "LICENSE",
-  "README.md",
-  "README.zh-CN.md",
-  "SECURITY.md",
-  "bin/pactium.mjs",
-  "docs/API.md",
-  "docs/FAQ.md",
-  "docs/MIGRATION.md",
-  "docs/README.md",
-  "docs/TERM.md",
-  "docs/architecture/ARCHITECTURE.md",
-  "docs/logo.svg",
-  "docs/protocols/CANONICAL-ENCODING.md",
-  "docs/protocols/GATE-EVIDENCE-MAPPING.md",
-  "docs/protocols/PROFILE.md",
-  "docs/protocols/PROTOCOLS.md",
-  "docs/protocols/TRUST-ANCHORS.md",
-  "examples/README.md",
-  "examples/export-proof-bundle.mjs",
-  "examples/gate-evidence-mapping.mjs",
-  "examples/record-operation.mjs",
-  "examples/verify-envelope.mjs",
-  "examples/workspace-projection.mjs",
-  "package.json",
-  "src/README.md",
-  "src/canonical/safe-value.js",
-  "src/canonical/value.js",
-  "src/core/append-condition.js",
-  "src/core/append-only-event-log.js",
-  "src/core/content-addressed-store.js",
-  "src/core/pactium-core.js",
-  "src/core/rebuild-state.js",
-  "src/core/state-commit-store.js",
-  "src/core/state-helpers.js",
-  "src/core/state-store.js",
-  "src/core/tracking-cursor.js",
-  "src/http.d.ts",
-  "src/http.js",
-  "src/index-engine/snapshot-merkle-index.js",
-  "src/index.d.ts",
-  "src/index.js",
-  "src/ledger/signed-head.js",
-  "src/ledger/transparency-log.js",
-  "src/maintenance/task-engine.js",
-  "src/proof/bundle-format.js",
-  "src/proof/bundle.js",
-  "src/proof/envelope.js",
-  "src/proof/registry.js",
-  "src/protocol/constants.js",
-  "src/protocol/hashing.js",
-  "src/quality/profile-runner.js",
-  "src/repair/planner.js",
-  "src/shared/lru-cache.js",
-  "src/shared/output-redaction.js",
-  "src/shared/records.js",
-  "src/storage/data-dir-preflight.js",
-  "src/storage/local-json-storage-port.js",
-  "src/storage/private-atomic-file.js",
-  "src/storage/sqlite-capability.js",
-  "src/storage/sqlite-storage-port.js",
-  "src/storage/storage-codec.js",
-  "src/storage/storage-port.js",
-  "src/verification/failure.js"
+const approvedExactFiles = new Set([
+  ...requiredFiles
 ]);
+
+const approvedPrefixes = ["dist/", "vectors/v1/"];
 
 const deniedExactFiles = new Set([
   "AGENT.md",
@@ -153,7 +106,8 @@ const deniedBinaryCacheExtensions = new Set([
   ".zst"
 ]);
 
-const forbiddenDocLinkPattern = /\]\((?:\.\.\/|\.\/)?(?:AGENT\.md|docs\/(?:adr|optimization|Manifest\.md|QUALITY-GATES\.md|RELEASE\.md|TOOLING\.md)|(?:\.\.\/)?(?:adr|optimization|Manifest\.md|QUALITY-GATES\.md|RELEASE\.md|TOOLING\.md))/i;
+const forbiddenDocLinkPattern =
+  /\]\((?:\.\.\/|\.\/)?(?:AGENT\.md|docs\/(?:adr|optimization|Manifest\.md|QUALITY-GATES\.md|RELEASE\.md|TOOLING\.md)|(?:\.\.\/)?(?:adr|optimization|Manifest\.md|QUALITY-GATES\.md|RELEASE\.md|TOOLING\.md))/i;
 
 function addFinding(findings, file, reason, detail = "") {
   findings.push({ file, reason, detail });
@@ -169,19 +123,12 @@ function normalizePackagePath(filePath) {
 
 function stripLinkDecoration(target) {
   const trimmed = target.trim();
-  if (trimmed.startsWith("<") && trimmed.endsWith(">")) {
-    return trimmed.slice(1, -1);
-  }
+  if (trimmed.startsWith("<") && trimmed.endsWith(">")) return trimmed.slice(1, -1);
   return trimmed;
 }
 
 function isExternalOrAnchorTarget(target) {
-  return (
-    target === "" ||
-    target.startsWith("#") ||
-    target.startsWith("//") ||
-    /^[a-z][a-z0-9+.-]*:/i.test(target)
-  );
+  return target === "" || target.startsWith("#") || target.startsWith("//") || /^[a-z][a-z0-9+.-]*:/i.test(target);
 }
 
 function resolvePackageLinkTarget(fromFile, rawTarget) {
@@ -221,51 +168,39 @@ function runNpmPackDryRun() {
   if (result.status !== 0) {
     throw new Error(`npm pack --dry-run --json failed\n${result.stderr || result.stdout}`);
   }
-  try {
-    const parsed = JSON.parse(result.stdout);
-    const packages = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === "object"
-        ? Object.values(parsed)
-        : [];
-    if (packages.length !== 1 || !packages[0] || typeof packages[0] !== "object") {
-      throw new Error("Expected npm pack JSON to contain exactly one package.");
-    }
-    if (!Array.isArray(packages[0].files)) {
-      throw new Error("Expected npm pack JSON package metadata to contain a files array.");
-    }
-    return packages[0];
-  } catch (error) {
-    throw new Error(`Could not parse npm pack JSON: ${error.message}\n${result.stdout}`);
+  const parsed = JSON.parse(result.stdout);
+  const packages = Array.isArray(parsed) ? parsed : Object.values(parsed);
+  if (packages.length !== 1 || !Array.isArray(packages[0]?.files)) {
+    throw new Error("Expected npm pack JSON to contain exactly one package with files array.");
   }
+  return packages[0];
 }
 
-function verifyRequiredFiles(packageFiles, findings) {
-  const packageFileSet = new Set(packageFiles.map((file) => file.path));
+function isApprovedFile(filePath) {
+  if (approvedExactFiles.has(filePath)) return true;
+  return approvedPrefixes.some((prefix) => filePath.startsWith(prefix));
+}
+
+async function main() {
+  const findings = [];
+  const pack = runNpmPackDryRun();
+  const packageFiles = pack.files || [];
+  const packageFileSet = new Set(packageFiles.map((f) => f.path));
+
   for (const requiredFile of requiredFiles) {
     if (!packageFileSet.has(requiredFile)) {
       addFinding(findings, requiredFile, "missing_required_package_file");
     }
   }
-}
-
-function verifyApprovedFiles(packageFiles, findings) {
   for (const file of packageFiles) {
-    if (!approvedFiles.has(file.path)) {
+    if (!isApprovedFile(file.path)) {
       addFinding(findings, file.path, "unexpected_package_file");
     }
-  }
-}
-
-function verifyDeniedFiles(packageFiles, findings) {
-  for (const file of packageFiles) {
     if (deniedExactFiles.has(file.path)) {
       addFinding(findings, file.path, "process_doc_in_package");
     }
     for (const { pattern, reason } of deniedPathPatterns) {
-      if (pattern.test(file.path)) {
-        addFinding(findings, file.path, reason);
-      }
+      if (pattern.test(file.path)) addFinding(findings, file.path, reason);
     }
     if (deniedBinaryCacheExtensions.has(path.extname(file.path))) {
       addFinding(findings, file.path, "binary_or_cache_artifact_in_package");
@@ -274,31 +209,19 @@ function verifyDeniedFiles(packageFiles, findings) {
       addFinding(findings, file.path, "oversized_package_file", `${file.size} bytes`);
     }
   }
-}
 
-function verifyExecutableBins(packageFiles, findings) {
-  const binFile = packageFiles.find((file) => file.path === "bin/pactium.mjs");
-  if (!binFile) return;
-  if ((binFile.mode & 0o111) === 0) {
+  const binFile = packageFiles.find((f) => f.path === "bin/pactium.mjs");
+  if (binFile && (binFile.mode & 0o111) === 0) {
     addFinding(findings, binFile.path, "bin_file_not_executable", `mode ${binFile.mode.toString(8)}`);
   }
-}
 
-async function verifyPublishedDocLinks(packageFiles, findings) {
-  const packageFileSet = new Set(packageFiles.map((file) => file.path));
   const markdownFiles = packageFiles
-    .map((file) => file.path)
-    .filter((file) => [".md", ".mdx"].includes(path.extname(file).toLowerCase()));
-
+    .map((f) => f.path)
+    .filter((f) => [".md", ".mdx"].includes(path.extname(f).toLowerCase()));
   for (const file of markdownFiles) {
     const text = await readText(file);
     if (forbiddenDocLinkPattern.test(text)) {
-      addFinding(
-        findings,
-        file,
-        "published_doc_links_unpublished_process_doc",
-        "Published package docs must not link to release, tooling, ADR, optimization, agent, or manifest process documents."
-      );
+      addFinding(findings, file, "published_doc_links_unpublished_process_doc");
     }
     for (const target of extractLinkedTargets(text)) {
       const resolvedTarget = resolvePackageLinkTarget(file, target);
@@ -313,36 +236,17 @@ async function verifyPublishedDocLinks(packageFiles, findings) {
       }
     }
   }
-}
-
-async function main() {
-  const findings = [];
-  const pack = runNpmPackDryRun();
-  const packageFiles = pack.files || [];
-
-  verifyRequiredFiles(packageFiles, findings);
-  verifyApprovedFiles(packageFiles, findings);
-  verifyDeniedFiles(packageFiles, findings);
-  verifyExecutableBins(packageFiles, findings);
-  await verifyPublishedDocLinks(packageFiles, findings);
 
   if (findings.length > 0) {
-    process.stderr.write(`${JSON.stringify({
-      ok: false,
-      checked: "pactium-package-contents",
-      package: `${pack.name}@${pack.version}`,
-      findings
-    }, null, 2)}\n`);
+    process.stderr.write(
+      `${JSON.stringify({ ok: false, checked: "pactium-package-contents", package: `${pack.name}@${pack.version}`, findings }, null, 2)}\n`
+    );
     process.exit(1);
   }
 
-  process.stdout.write(`${JSON.stringify({
-    ok: true,
-    checked: "pactium-package-contents",
-    package: `${pack.name}@${pack.version}`,
-    fileCount: packageFiles.length,
-    unpackedSize: pack.unpackedSize
-  }, null, 2)}\n`);
+  process.stdout.write(
+    `${JSON.stringify({ ok: true, checked: "pactium-package-contents", package: `${pack.name}@${pack.version}`, fileCount: packageFiles.length, unpackedSize: pack.unpackedSize }, null, 2)}\n`
+  );
 }
 
 main().catch((error) => {

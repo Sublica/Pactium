@@ -4,7 +4,7 @@
  * Demonstrates the two-phase operation lifecycle (intent then outcome)
  * and verifying the resulting proof envelope.
  */
-import { createPactium } from "../src/index.js";
+import { createPactium } from "../dist/index.js";
 
 const pactium = createPactium({ dataDir: "./.pactium" });
 

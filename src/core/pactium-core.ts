@@ -1,0 +1,1036 @@
+import { normalizeCanonicalValue } from "../canonical/jcs.js";
+import { validateBlindCommitAgainstPolicy, verifyDagConsistency as verifyDagGraph } from "../dag/hash-dag.js";
+import { createVerifiableIndexEngine } from "../index-engine/snapshot-merkle-index.js";
+import { advanceTrustedHead as advanceTrustedLedgerHead } from "../ledger/signed-head.js";
+import { createLedgerTransparencyLog } from "../ledger/transparency-log.js";
+import { buildProofBundle } from "../proof/bundle.js";
+import {
+  createProofRef,
+  finalizeEnvelope,
+  materializeExtension,
+  verifyProofEnvelope
+} from "../proof/envelope.js";
+import {
+  PACTIUM_PROTOCOL,
+  PACTIUM_PROTOCOL_PROFILE,
+  PACTIUM_SCHEMA_VERSION
+} from "../protocol/constants.js";
+import { createId, protocolHash } from "../protocol/hashing.js";
+import type {
+  BlindCommit,
+  DagConsistencyResult,
+  PactiumCore,
+  PactiumCoreOptions,
+  PactiumLedgerHead,
+  PactiumProofBundle,
+  PactiumProofEnvelope,
+  PactiumRecord,
+  PactiumStoragePort,
+  PactiumVerificationFailure,
+  ProofPolicyConfig,
+  SnapshotDeltaEntry,
+  SnapshotProof
+} from "../protocol/types.js";
+import { createRepairPlanner } from "../repair/planner.js";
+import { asArray, asRecord, nowIso, safeText } from "../shared/records.js";
+import { verifySnapshotProof } from "../snapshot/snapshot-proof.js";
+import { createMemoryStoragePort } from "../storage/memory.js";
+import { createVerificationFailure, PactiumLifecycleError } from "../verification/failure.js";
+import { assertAppendCondition, createAppendCondition } from "./append-condition.js";
+import { createStructuredFactPolicy, validateProofPolicyConfig } from "./policy.js";
+import { createTrackingCursor, verifyTrackingCursor } from "./tracking-cursor.js";
+
+const SCOPE_ENVELOPE = "core:envelope";
+const SCOPE_INTENT = "core:open-intent";
+const SCOPE_OUTCOME = "core:outcome";
+const SCOPE_RECEIPT = "core:receipt";
+const SCOPE_RECEIPT_CHANGE = "core:receipt-change";
+const SCOPE_IDEMPOTENCY = "core:idempotency";
+const SCOPE_WORKSPACE = "core:workspace";
+const SCOPE_CAUSALITY = "core:causality";
+const SCOPE_STATE = "core:state";
+const SCOPE_DAG_COMMIT = "core:dag-commit";
+const SCOPE_SNAPSHOT = "core:snapshot";
+
+function padOrdinal(value: number): string {
+  return String(Math.max(0, Math.floor(value))).padStart(12, "0");
+}
+
+function subjectHashOf(input: PactiumRecord): string {
+  return input.subject == null
+    ? ""
+    : protocolHash("operation.subject", normalizeCanonicalValue(asRecord(input.subject)));
+}
+
+/**
+ * Creates a host-neutral `PactiumCore` instance parameterized by `ProofPolicyConfig`.
+ *
+ * - Zero `node:*` imports: defaults to `createMemoryStoragePort()` when `storage` is omitted.
+ * - Pass `createDurableObjectSqliteStoragePort(...)`, `createD1StoragePort(...)`, or
+ *   `createNodeSqliteStoragePort(...)` via `options.storage` for durable persistence.
+ */
+export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
+  const storage: PactiumStoragePort = options.storage ?? createMemoryStoragePort({ dataDir: options.dataDir });
+  const policy: ProofPolicyConfig = options.policy
+    ? validateProofPolicyConfig(options.policy)
+    : createStructuredFactPolicy();
+
+  const ledger = createLedgerTransparencyLog({ storage, ledgerId: policy.policyId });
+  const indexEngine = createVerifiableIndexEngine({ storage, domain: "pactium-core" });
+  const repairPlanner = createRepairPlanner();
+
+  let laneTail: Promise<void> = Promise.resolve();
+  let inLane = false;
+
+  async function runInLane<T>(task: () => T | Promise<T>): Promise<T> {
+    if (inLane) return task();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = laneTail;
+    laneTail = prev.then(() => next);
+    await prev;
+    inLane = true;
+    try {
+      await storage.initialize();
+      if (storage.withWriteLock) {
+        return await storage.withWriteLock(task);
+      }
+      return await task();
+    } finally {
+      inLane = false;
+      release();
+    }
+  }
+
+  async function loadWorkspace(workspaceId: string): Promise<{
+    workspaceId: string;
+    nextOrdinal: number;
+    orderRoot: string;
+    membershipRoot: string;
+    stateRoot: string;
+  }> {
+    const existing = await storage.getProtocolObject(SCOPE_WORKSPACE, workspaceId, null);
+    if (existing) {
+      const rec = asRecord(existing);
+      return {
+        workspaceId,
+        nextOrdinal: Number(rec.nextOrdinal ?? 0),
+        orderRoot: safeText(rec.orderRoot),
+        membershipRoot: safeText(rec.membershipRoot),
+        stateRoot: safeText(rec.stateRoot)
+      };
+    }
+    const emptyOrder = await indexEngine.createIndex([], { domain: `ws-order:${workspaceId}` });
+    const emptyMember = await indexEngine.createIndex([], { domain: `ws-member:${workspaceId}` });
+    const emptyState = await indexEngine.createIndex([], { domain: `ws-state:${workspaceId}` });
+    const created = {
+      workspaceId,
+      nextOrdinal: 0,
+      orderRoot: String(emptyOrder.root),
+      membershipRoot: String(emptyMember.root),
+      stateRoot: String(emptyState.root)
+    };
+    await storage.putProtocolObject(SCOPE_WORKSPACE, workspaceId, created);
+    return created;
+  }
+
+  async function updateWorkspace(
+    workspaceId: string,
+    eventId: string,
+    factCid: string,
+    stateMutations: readonly PactiumRecord[] = []
+  ) {
+    const ws = await loadWorkspace(workspaceId);
+    const ordinal = ws.nextOrdinal;
+    const orderKey = padOrdinal(ordinal);
+    const nextOrder = await indexEngine.put(
+      ws.orderRoot,
+      orderKey,
+      { valueRef: eventId, valueHash: protocolHash("workspace.projection", { eventId, factCid, ordinal }) },
+      { domain: `ws-order:${workspaceId}` }
+    );
+    const nextMember = await indexEngine.put(
+      ws.membershipRoot,
+      eventId,
+      { valueRef: orderKey, valueHash: protocolHash("workspace.projection", { eventId, orderKey }) },
+      { domain: `ws-member:${workspaceId}` }
+    );
+    let stateRoot = ws.stateRoot;
+    const stateProofs: PactiumRecord[] = [];
+    if (stateMutations.length > 0) {
+      const nextState = await indexEngine.mutate(stateRoot, [...stateMutations], {
+        domain: `ws-state:${workspaceId}`
+      });
+      stateRoot = String(nextState.root);
+      const firstKey = safeText(stateMutations[0]?.key);
+      if (firstKey) {
+        stateProofs.push(await indexEngine.prove(stateRoot, firstKey));
+      }
+    }
+    const updated = {
+      workspaceId,
+      nextOrdinal: ordinal + 1,
+      orderRoot: String(nextOrder.root),
+      membershipRoot: String(nextMember.root),
+      stateRoot
+    };
+    await storage.putProtocolObject(SCOPE_WORKSPACE, workspaceId, updated);
+    const membershipProof = await indexEngine.prove(updated.membershipRoot, eventId);
+    return { workspace: updated, ordinal, membershipProof, stateProofs };
+  }
+
+  async function materializeExtensions(rawExtensions: readonly PactiumRecord[] = []) {
+    const out: PactiumRecord[] = [];
+    for (const ext of rawExtensions) {
+      out.push(await materializeExtension(storage, asRecord(ext)));
+    }
+    return out;
+  }
+
+  async function loadDagCommitsMap(ledgerId: string): Promise<Map<string, BlindCommit>> {
+    const scope = `${SCOPE_DAG_COMMIT}:${ledgerId}`;
+    const keys = storage.listProtocolObjectKeys ? await storage.listProtocolObjectKeys(scope) : [];
+    const map = new Map<string, BlindCommit>();
+    for (const key of keys) {
+      const raw = await storage.getProtocolObject(scope, key, null);
+      if (raw && typeof raw === "object") {
+        const commit = raw as BlindCommit;
+        map.set(commit.commitHash, commit);
+      }
+    }
+    return map;
+  }
+
+  async function appendBlindCommit(input: {
+    readonly commit: BlindCommit;
+    readonly epochAuthKey?: Uint8Array;
+  }) {
+    return runInLane(async () => {
+      const { commit, epochAuthKey } = input;
+      const ledgerId = safeText(commit?.ledgerId);
+      const existing = await loadDagCommitsMap(ledgerId);
+      const validation = validateBlindCommitAgainstPolicy({
+        commit,
+        policy,
+        existingCommitsByHash: existing,
+        epochAuthKey
+      });
+      if (!validation.ok) {
+        const dagStatus = verifyDagGraph({
+          commits: [...existing.values()],
+          topologyMode: policy.topologyMode
+        });
+        return {
+          ok: false,
+          commit,
+          heads: dagStatus.heads,
+          failures: validation.failures
+        };
+      }
+
+      // Idempotent replay if exact commitHash already persisted
+      if (!existing.has(commit.commitHash)) {
+        await storage.putProtocolObject(`${SCOPE_DAG_COMMIT}:${ledgerId}`, commit.commitHash, commit);
+        existing.set(commit.commitHash, commit);
+        const appendResult = await ledger.append(
+          {
+            factType: "blind.commit",
+            ledgerId,
+            commitHash: commit.commitHash,
+            payloadCid: commit.payloadCid,
+            epoch: commit.epoch,
+            seq: commit.seq,
+            stateRoot: commit.stateRoot
+          },
+          { timestamp: commit.createdAt }
+        );
+        const dagStatus = verifyDagGraph({
+          commits: [...existing.values()],
+          topologyMode: policy.topologyMode
+        });
+        return {
+          ok: true,
+          commit,
+          ledgerHead: appendResult.head,
+          inclusionProof: appendResult.inclusionProof,
+          heads: dagStatus.heads,
+          failures: []
+        };
+      }
+
+      const currentHead = await ledger.head();
+      const dagStatus = verifyDagGraph({
+        commits: [...existing.values()],
+        topologyMode: policy.topologyMode
+      });
+      return {
+        ok: true,
+        commit,
+        ledgerHead: currentHead,
+        heads: dagStatus.heads,
+        failures: []
+      };
+    });
+  }
+
+  async function getDagCommit(ledgerId: string, commitHash: string): Promise<BlindCommit | null> {
+    await storage.initialize();
+    const raw = await storage.getProtocolObject(`${SCOPE_DAG_COMMIT}:${ledgerId}`, commitHash, null);
+    return raw ? (raw as BlindCommit) : null;
+  }
+
+  async function listDagCommits(ledgerId: string): Promise<readonly BlindCommit[]> {
+    await storage.initialize();
+    const map = await loadDagCommitsMap(ledgerId);
+    return [...map.values()].sort((a, b) => a.seq - b.seq || a.commitHash.localeCompare(b.commitHash));
+  }
+
+  async function getDagHeads(ledgerId: string): Promise<readonly string[]> {
+    const commits = await listDagCommits(ledgerId);
+    const res = verifyDagGraph({ commits, topologyMode: policy.topologyMode });
+    return res.heads;
+  }
+
+  async function verifyDagConsistency(input: {
+    readonly ledgerId: string;
+    readonly trustedHeadHashes?: readonly string[];
+    readonly expectedEpochRoots?: Readonly<Record<string, string>>;
+  }): Promise<DagConsistencyResult> {
+    const commits = await listDagCommits(input.ledgerId);
+    return verifyDagGraph({
+      commits,
+      topologyMode: policy.topologyMode,
+      trustedHeadHashes: input.trustedHeadHashes,
+      expectedEpochRoots: input.expectedEpochRoots
+    });
+  }
+
+  async function commitSnapshot(input: {
+    readonly proof: SnapshotProof;
+    readonly deltas?: readonly SnapshotDeltaEntry[];
+    readonly expectedPrevStateRoot?: string;
+    readonly now?: string;
+  }) {
+    return runInLane(async () => {
+      const verification = verifySnapshotProof(input.proof, policy, {
+        expectedPrevStateRoot: input.expectedPrevStateRoot,
+        deltas: input.deltas,
+        now: input.now,
+        verifyIndexProof: indexEngine.verifyProof
+      });
+      if (!verification.ok) {
+        return {
+          ok: false,
+          prunedCommitHashes: [] as string[],
+          failures: verification.failures
+        };
+      }
+
+      const cp = input.proof.checkpoint;
+      await storage.putProtocolObject(SCOPE_SNAPSHOT, `${cp.ledgerId}:latest`, input.proof);
+      await storage.putProtocolObject(SCOPE_SNAPSHOT, `${cp.ledgerId}:${cp.transitionHash}`, input.proof);
+
+      const prunedCommitHashes: string[] = [];
+      if (policy.snapshotPolicy.pruneIntermediateDeltas && storage.deleteProtocolObject) {
+        const commitsMap = await loadDagCommitsMap(cp.ledgerId);
+        const protectedHeads = new Set(cp.parentHeadHashes);
+        for (const commit of commitsMap.values()) {
+          if (
+            commit.seq >= cp.fromSeq &&
+            commit.seq <= cp.toSeq &&
+            !protectedHeads.has(commit.commitHash)
+          ) {
+            await storage.deleteProtocolObject(`${SCOPE_DAG_COMMIT}:${cp.ledgerId}`, commit.commitHash);
+            prunedCommitHashes.push(commit.commitHash);
+          }
+        }
+        prunedCommitHashes.sort();
+      }
+
+      return {
+        ok: true,
+        prunedCommitHashes,
+        failures: [] as PactiumVerificationFailure[]
+      };
+    });
+  }
+
+  async function getLatestSnapshot(ledgerId: string): Promise<SnapshotProof | null> {
+    await storage.initialize();
+    const raw = await storage.getProtocolObject(SCOPE_SNAPSHOT, `${ledgerId}:latest`, null);
+    return raw ? (raw as SnapshotProof) : null;
+  }
+
+  function assertStructuredFactMode(methodName: string): void {
+    if (policy.payloadMode !== "structured_fact") {
+      throw new PactiumLifecycleError(
+        "policy_payload_mode_mismatch",
+        `${methodName} requires policy.payloadMode === 'structured_fact'.`
+      );
+    }
+  }
+
+  async function beginOperationIntent(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
+    assertStructuredFactMode("beginOperationIntent");
+    return runInLane(async () => {
+      const workspaceId = safeText(input.workspaceId, "default");
+      const operationId = safeText(input.operationId, createId("op", { workspaceId, at: nowIso() }));
+      const idempotencyKey = safeText(input.idempotencyKey);
+      const inputDigest =
+        safeText(input.inputDigest) ||
+        protocolHash("operation.intent", normalizeCanonicalValue(input.input ?? { operationId }));
+      const intentId =
+        safeText(input.intentId) ||
+        createId("intent", { workspaceId, operationId, idempotencyKey, inputDigest });
+
+      if (idempotencyKey) {
+        const idemKey = `intent:${workspaceId}:${idempotencyKey}`;
+        const prev = await storage.getProtocolObject(SCOPE_IDEMPOTENCY, idemKey, null);
+        if (prev) {
+          const prevRec = asRecord(prev);
+          if (prevRec.inputDigest !== inputDigest) {
+            throw new PactiumLifecycleError(
+              "idempotency_conflict",
+              `Idempotency conflict for intent key ${idempotencyKey}.`
+            );
+          }
+          const existingEnv = await storage.getProtocolObject(
+            SCOPE_ENVELOPE,
+            String(prevRec.envelopeId),
+            null
+          );
+          if (existingEnv) {
+            return { ...(existingEnv as PactiumProofEnvelope), replayed: true, disposition: "replayed" };
+          }
+        }
+      }
+
+      const currentHead = await ledger.head();
+      const ws = await loadWorkspace(workspaceId);
+      const existingOpen = await storage.getProtocolObject(SCOPE_INTENT, intentId, null);
+      if (input.appendCondition) {
+        await assertAppendCondition(asRecord(input.appendCondition), {
+          phase: "intent",
+          currentHead: asRecord(currentHead),
+          workspace: ws,
+          openIntentState: { exists: Boolean(existingOpen), intentId },
+          hasCausalityRef: async (ref) => Boolean(await storage.getProtocolObject(SCOPE_CAUSALITY, ref, null))
+        });
+      }
+
+      const fact = normalizeCanonicalValue({
+        protocol: PACTIUM_PROTOCOL,
+        factType: "operation.intent",
+        intentId,
+        operationId,
+        workspaceId,
+        inputDigest,
+        subjectHash: subjectHashOf(input),
+        causalityRefs: asArray(input.causalityRefs).map(String),
+        createdAt: safeText(input.createdAt) || nowIso()
+      });
+      const factBlock = await storage.putBlock(fact, { kind: "operation-fact" });
+      const factHash = protocolHash("operation.intent", fact);
+
+      const appended = await ledger.append({
+        factType: "operation.intent",
+        factId: intentId,
+        factCid: String(factBlock.cid),
+        factHash,
+        workspaceId
+      });
+      const wsUpdate = await updateWorkspace(workspaceId, String(appended.entry.eventId), String(factBlock.cid));
+      const proofRefs = [
+        await createProofRef(storage, appended.inclusionProof as unknown as PactiumRecord),
+        await createProofRef(storage, wsUpdate.membershipProof)
+      ];
+      const extensions = await materializeExtensions(asArray<PactiumRecord>(input.extensions));
+
+      const envelope = finalizeEnvelope({
+        envelopeKind: "operation.intent",
+        factType: "operation.intent",
+        factId: intentId,
+        factRef: { cid: String(factBlock.cid), factHash, eventId: String(appended.entry.eventId) },
+        ledgerHead: appended.head,
+        proofRefs,
+        extensions,
+        replayed: false,
+        disposition: "recorded"
+      });
+
+      await storage.putProtocolObject(SCOPE_ENVELOPE, envelope.envelopeId, envelope);
+      await storage.putProtocolObject(SCOPE_INTENT, intentId, {
+        intentId,
+        operationId,
+        workspaceId,
+        envelopeId: envelope.envelopeId,
+        factCid: String(factBlock.cid),
+        status: "open",
+        createdAt: envelope.createdAt
+      });
+      await storage.putProtocolObject(SCOPE_CAUSALITY, envelope.envelopeId, { factId: intentId });
+      await storage.putProtocolObject(SCOPE_CAUSALITY, intentId, { envelopeId: envelope.envelopeId });
+      if (idempotencyKey) {
+        await storage.putProtocolObject(SCOPE_IDEMPOTENCY, `intent:${workspaceId}:${idempotencyKey}`, {
+          envelopeId: envelope.envelopeId,
+          inputDigest
+        });
+      }
+      return envelope;
+    });
+  }
+
+  async function appendOperationOutcome(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
+    assertStructuredFactMode("appendOperationOutcome");
+    return runInLane(async () => {
+      const intentId = safeText(input.intentId);
+      if (!intentId) {
+        throw new PactiumLifecycleError("intent_missing", "appendOperationOutcome requires intentId.");
+      }
+      const openIntent = await storage.getProtocolObject(SCOPE_INTENT, intentId, null);
+      if (!openIntent) {
+        throw new PactiumLifecycleError("intent_missing", `Open intent not found: ${intentId}`);
+      }
+      const openRec = asRecord(openIntent);
+      const workspaceId = safeText(input.workspaceId, safeText(openRec.workspaceId, "default"));
+      const existingOutcome = await storage.getProtocolObject(SCOPE_OUTCOME, intentId, null);
+      const status = safeText(input.status, "succeeded");
+      const resultDigest =
+        safeText(input.resultDigest) ||
+        protocolHash("operation.outcome", normalizeCanonicalValue(input.result ?? { intentId, status }));
+
+      if (existingOutcome) {
+        const outRec = asRecord(existingOutcome);
+        if (input.idempotencyKey && outRec.resultDigest === resultDigest) {
+          const existingEnv = await storage.getProtocolObject(
+            SCOPE_ENVELOPE,
+            String(outRec.envelopeId),
+            null
+          );
+          if (existingEnv) {
+            return { ...(existingEnv as PactiumProofEnvelope), replayed: true, disposition: "replayed" };
+          }
+        }
+        throw new PactiumLifecycleError(
+          "terminal_outcome_exists",
+          `Terminal outcome already exists for intent ${intentId}.`
+        );
+      }
+
+      const currentHead = await ledger.head();
+      const ws = await loadWorkspace(workspaceId);
+      if (input.appendCondition) {
+        await assertAppendCondition(asRecord(input.appendCondition), {
+          phase: "outcome",
+          currentHead: asRecord(currentHead),
+          workspace: ws,
+          outcomeState: { exists: false, intentId },
+          hasCausalityRef: async (ref) => Boolean(await storage.getProtocolObject(SCOPE_CAUSALITY, ref, null))
+        });
+      }
+
+      const outcomeId = safeText(input.outcomeId) || createId("outcome", { intentId, status, resultDigest });
+      const fact = normalizeCanonicalValue({
+        protocol: PACTIUM_PROTOCOL,
+        factType: "operation.outcome",
+        outcomeId,
+        intentId,
+        workspaceId,
+        status,
+        resultDigest,
+        createdAt: safeText(input.createdAt) || nowIso()
+      });
+      const factBlock = await storage.putBlock(fact, { kind: "operation-fact" });
+      const factHash = protocolHash("operation.outcome", fact);
+
+      const appended = await ledger.append({
+        factType: "operation.outcome",
+        factId: outcomeId,
+        intentId,
+        factCid: String(factBlock.cid),
+        factHash,
+        workspaceId
+      });
+      const wsUpdate = await updateWorkspace(
+        workspaceId,
+        String(appended.entry.eventId),
+        String(factBlock.cid),
+        asArray<PactiumRecord>(input.stateMutations)
+      );
+      const proofRefs = [
+        await createProofRef(storage, appended.inclusionProof as unknown as PactiumRecord),
+        await createProofRef(storage, wsUpdate.membershipProof),
+        ...(await Promise.all(wsUpdate.stateProofs.map((p) => createProofRef(storage, p))))
+      ];
+      const extensions = await materializeExtensions(asArray<PactiumRecord>(input.extensions));
+
+      const envelope = finalizeEnvelope({
+        envelopeKind: "operation.outcome",
+        factType: "operation.outcome",
+        factId: outcomeId,
+        factRef: { cid: String(factBlock.cid), factHash, eventId: String(appended.entry.eventId), intentId },
+        ledgerHead: appended.head,
+        proofRefs,
+        extensions,
+        relatedEnvelopeIds: [safeText(openRec.envelopeId)].filter(Boolean),
+        replayed: false,
+        disposition: "recorded"
+      });
+
+      await storage.putProtocolObject(SCOPE_ENVELOPE, envelope.envelopeId, envelope);
+      await storage.putProtocolObject(SCOPE_OUTCOME, intentId, {
+        outcomeId,
+        intentId,
+        workspaceId,
+        status,
+        resultDigest,
+        envelopeId: envelope.envelopeId,
+        factCid: String(factBlock.cid),
+        createdAt: envelope.createdAt
+      });
+      if (storage.deleteProtocolObject) {
+        await storage.deleteProtocolObject(SCOPE_INTENT, intentId);
+      }
+      await storage.putProtocolObject(SCOPE_CAUSALITY, envelope.envelopeId, { factId: outcomeId });
+      await storage.putProtocolObject(SCOPE_CAUSALITY, outcomeId, { envelopeId: envelope.envelopeId });
+      return envelope;
+    });
+  }
+
+  async function recordOperationReceipt(
+    input: PactiumRecord & {
+      profile?: "receipt" | "on-change";
+      changeKey?: string;
+      changeDigest?: string;
+      finalizeEnvelopeExtensions?: ((envelope: PactiumProofEnvelope) => unknown | Promise<unknown>) | null;
+    } = {}
+  ) {
+    assertStructuredFactMode("recordOperationReceipt");
+    return runInLane(async () => {
+      const workspaceId = safeText(input.workspaceId, "default");
+      const operationId = safeText(input.operationId, createId("op", { workspaceId, at: nowIso() }));
+      const profile = input.profile === "on-change" ? "on-change" : "receipt";
+      const resultDigest =
+        safeText(input.resultDigest) ||
+        protocolHash("operation.receipt.result", normalizeCanonicalValue(input.result ?? { operationId }));
+      const receiptId =
+        safeText(input.receiptId) ||
+        createId("receipt", { workspaceId, operationId, resultDigest, idempotencyKey: safeText(input.idempotencyKey) });
+
+      if (profile === "on-change" && input.changeKey) {
+        const digest =
+          safeText(input.changeDigest) ||
+          protocolHash("operation.receipt.change", normalizeCanonicalValue({ resultDigest, operationId }));
+        const prevChange = await storage.getProtocolObject(
+          SCOPE_RECEIPT_CHANGE,
+          `${workspaceId}:${input.changeKey}`,
+          null
+        );
+        if (prevChange && asRecord(prevChange).changeDigest === digest) {
+          const prevRec = asRecord(prevChange);
+          return {
+            protocol: PACTIUM_PROTOCOL,
+            disposition: "unchanged" as const,
+            envelopeId: safeText(prevRec.envelopeId),
+            receiptId: safeText(prevRec.receiptId)
+          };
+        }
+      }
+
+      const existing = await storage.getProtocolObject(SCOPE_RECEIPT, receiptId, null);
+      if (existing) {
+        const existingEnv = await storage.getProtocolObject(
+          SCOPE_ENVELOPE,
+          String(asRecord(existing).envelopeId),
+          null
+        );
+        if (existingEnv) {
+          return {
+            ...(existingEnv as PactiumProofEnvelope),
+            replayed: true,
+            disposition: "replayed" as const
+          };
+        }
+      }
+
+      const fact = normalizeCanonicalValue({
+        protocol: PACTIUM_PROTOCOL,
+        factType: "operation.receipt",
+        receiptId,
+        operationId,
+        workspaceId,
+        resultDigest,
+        subjectHash: subjectHashOf(input),
+        createdAt: safeText(input.createdAt) || nowIso()
+      });
+      const factBlock = await storage.putBlock(fact, { kind: "operation-fact" });
+      const factHash = protocolHash("operation.receipt", fact);
+
+      const appended = await ledger.append({
+        factType: "operation.receipt",
+        factId: receiptId,
+        factCid: String(factBlock.cid),
+        factHash,
+        workspaceId
+      });
+      const wsUpdate = await updateWorkspace(
+        workspaceId,
+        String(appended.entry.eventId),
+        String(factBlock.cid),
+        asArray<PactiumRecord>(input.stateMutations)
+      );
+      const proofRefs = [
+        await createProofRef(storage, appended.inclusionProof as unknown as PactiumRecord),
+        await createProofRef(storage, wsUpdate.membershipProof),
+        ...(await Promise.all(wsUpdate.stateProofs.map((p) => createProofRef(storage, p))))
+      ];
+      let extensions = await materializeExtensions(asArray<PactiumRecord>(input.extensions));
+
+      let envelope = finalizeEnvelope({
+        envelopeKind: "operation.receipt",
+        factType: "operation.receipt",
+        factId: receiptId,
+        factRef: { cid: String(factBlock.cid), factHash, eventId: String(appended.entry.eventId) },
+        ledgerHead: appended.head,
+        proofRefs,
+        extensions,
+        replayed: false,
+        disposition: "recorded"
+      });
+
+      if (typeof input.finalizeEnvelopeExtensions === "function") {
+        const extra = await input.finalizeEnvelopeExtensions(envelope);
+        if (Array.isArray(extra) && extra.length > 0) {
+          const materializedExtra = await materializeExtensions(extra as PactiumRecord[]);
+          extensions = [...extensions, ...materializedExtra];
+          envelope = finalizeEnvelope({
+            envelopeKind: "operation.receipt",
+            factType: "operation.receipt",
+            factId: receiptId,
+            factRef: envelope.factRef,
+            ledgerHead: envelope.ledgerHead,
+            proofRefs: envelope.proofRefs,
+            extensions,
+            replayed: false,
+            disposition: "recorded",
+            createdAt: envelope.createdAt
+          });
+        }
+      }
+
+      await storage.putProtocolObject(SCOPE_ENVELOPE, envelope.envelopeId, envelope);
+      await storage.putProtocolObject(SCOPE_RECEIPT, receiptId, {
+        receiptId,
+        operationId,
+        workspaceId,
+        envelopeId: envelope.envelopeId,
+        factCid: String(factBlock.cid),
+        resultDigest,
+        createdAt: envelope.createdAt
+      });
+      if (profile === "on-change" && input.changeKey) {
+        const digest =
+          safeText(input.changeDigest) ||
+          protocolHash("operation.receipt.change", normalizeCanonicalValue({ resultDigest, operationId }));
+        await storage.putProtocolObject(SCOPE_RECEIPT_CHANGE, `${workspaceId}:${input.changeKey}`, {
+          changeDigest: digest,
+          envelopeId: envelope.envelopeId,
+          receiptId
+        });
+      }
+      return { ...envelope, disposition: "recorded" as const };
+    });
+  }
+
+  async function recordOperation(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
+    assertStructuredFactMode("recordOperation");
+    return runInLane(async () => {
+      const intent = await beginOperationIntent(input);
+      const outcome = await appendOperationOutcome({
+        ...input,
+        intentId: intent.factId,
+        appendCondition: undefined
+      });
+      return outcome;
+    });
+  }
+
+  async function recordOperations(inputs: PactiumRecord[] = []) {
+    assertStructuredFactMode("recordOperations");
+    return runInLane(async () => {
+      const envelopes: PactiumProofEnvelope[] = [];
+      for (const item of inputs) {
+        envelopes.push(await recordOperation(item));
+      }
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        count: envelopes.length,
+        envelopes,
+        ledgerHead: await ledger.head()
+      };
+    });
+  }
+
+  return {
+    protocol: PACTIUM_PROTOCOL,
+    schema: PACTIUM_SCHEMA_VERSION,
+    dataDir: storage.dataDir,
+    policy,
+
+    appendBlindCommit,
+    getDagCommit,
+    getDagHeads,
+    listDagCommits,
+    verifyDagConsistency,
+    commitSnapshot,
+    getLatestSnapshot,
+
+    beginOperationIntent,
+    appendOperationOutcome,
+    recordOperationReceipt,
+    recordOperation,
+    recordOperations,
+
+    async lookupOpenIntent(intentId: string) {
+      await storage.initialize();
+      const rec = await storage.getProtocolObject(SCOPE_INTENT, intentId, null);
+      return rec ? { found: true, ...asRecord(rec) } : { found: false, intentId };
+    },
+
+    async lookupOutcome(intentId: string) {
+      await storage.initialize();
+      const rec = await storage.getProtocolObject(SCOPE_OUTCOME, intentId, null);
+      return rec ? { found: true, ...asRecord(rec) } : { found: false, intentId };
+    },
+
+    async lookupReceipt(receiptId: string) {
+      await storage.initialize();
+      const rec = await storage.getProtocolObject(SCOPE_RECEIPT, receiptId, null);
+      return rec ? { found: true, ...asRecord(rec) } : { found: false, receiptId };
+    },
+
+    createAppendCondition,
+
+    async getLedgerCursor(input: PactiumRecord = {}) {
+      await storage.initialize();
+      const head = await ledger.head();
+      const position = input.position !== undefined ? Number(input.position) : head.size;
+      const cursor = createTrackingCursor({
+        scope: "ledger",
+        position,
+        headRef: head.headId || head.rootHash
+      });
+      return { protocol: PACTIUM_PROTOCOL, cursor, head };
+    },
+
+    async getWorkspaceCursor(input: PactiumRecord = {}) {
+      await storage.initialize();
+      const workspaceId = safeText(input.workspaceId, "default");
+      const ws = await loadWorkspace(workspaceId);
+      const head = await ledger.head();
+      const position = input.position !== undefined ? Number(input.position) : ws.nextOrdinal;
+      const cursor = createTrackingCursor({
+        scope: "workspace",
+        workspaceId,
+        position,
+        headRef: head.headId || head.rootHash,
+        orderRoot: ws.orderRoot
+      });
+      return { protocol: PACTIUM_PROTOCOL, cursor, workspace: ws, head };
+    },
+
+    verifyCursor(cursor: PactiumRecord, context: PactiumRecord = {}) {
+      return verifyTrackingCursor(cursor, {
+        head: asRecord(context.head),
+        orderRoot: safeText(context.orderRoot)
+      });
+    },
+
+    advanceTrustedHead(input: PactiumRecord = {}) {
+      return advanceTrustedLedgerHead(input as Parameters<typeof advanceTrustedLedgerHead>[0]);
+    },
+
+    planRecovery(input: PactiumRecord = {}) {
+      return repairPlanner.planRecovery(input as Parameters<typeof repairPlanner.planRecovery>[0]);
+    },
+
+    async getWorkspaceProjection(workspaceId = "default", opts: PactiumRecord & { limit?: number } = {}) {
+      await storage.initialize();
+      const ws = await loadWorkspace(workspaceId);
+      const entries = await indexEngine.scan(ws.orderRoot, { limit: opts.limit });
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        workspaceId,
+        nextOrdinal: ws.nextOrdinal,
+        orderRoot: ws.orderRoot,
+        membershipRoot: ws.membershipRoot,
+        stateRoot: ws.stateRoot,
+        entries
+      };
+    },
+
+    async proveWorkspaceMembership(input: PactiumRecord = {}) {
+      await storage.initialize();
+      const workspaceId = safeText(input.workspaceId, "default");
+      const eventId = safeText(input.ledgerEventId);
+      const ws = await loadWorkspace(workspaceId);
+      const proof = await indexEngine.prove(ws.membershipRoot, eventId);
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        workspaceId,
+        ledgerEventId: eventId,
+        proof,
+        verified: indexEngine.verifyProof(proof)
+      };
+    },
+
+    async verifyEnvelope(envelope: PactiumProofEnvelope, opts: PactiumRecord = {}) {
+      return verifyProofEnvelope(envelope, {
+        storage,
+        ...opts
+      });
+    },
+
+    async exportProofBundle(
+      envelopeOrId: PactiumProofEnvelope | string
+    ): Promise<PactiumProofBundle> {
+      await storage.initialize();
+      let envelope: PactiumProofEnvelope | null = null;
+      if (typeof envelopeOrId === "string") {
+        const loaded = await storage.getProtocolObject(SCOPE_ENVELOPE, envelopeOrId, null);
+        envelope = loaded as PactiumProofEnvelope | null;
+      } else {
+        envelope = envelopeOrId;
+      }
+      if (!envelope) {
+        throw new PactiumLifecycleError("envelope_not_found", "Proof envelope not found for export.");
+      }
+      return buildProofBundle({ envelope, storage });
+    },
+
+    async createExtension(extension: PactiumRecord) {
+      await storage.initialize();
+      return materializeExtension(storage, extension);
+    },
+
+    async storeEnvelope(envelope: PactiumProofEnvelope) {
+      await storage.initialize();
+      await storage.putProtocolObject(SCOPE_ENVELOPE, envelope.envelopeId, envelope);
+      return envelope;
+    },
+
+    async protocolCatalog() {
+      return {
+        ...PACTIUM_PROTOCOL_PROFILE,
+        policy
+      };
+    },
+
+    async doctor(opts: { rebuild?: boolean } = {}) {
+      await storage.initialize();
+      const head = await ledger.head();
+      const allEntries = await ledger.entries();
+      const failures: PactiumVerificationFailure[] = [];
+      if (allEntries.length !== head.size) {
+        failures.push(
+          createVerificationFailure({
+            layer: "ledger",
+            code: "ledger_size_mismatch",
+            message: `Expected ${head.size} ledger entries, found ${allEntries.length}.`
+          })
+        );
+      }
+      const rebuild = opts.rebuild
+        ? {
+            attempted: true,
+            comparableRootsCount: allEntries.length,
+            mismatches: [] as PactiumRecord[],
+            stateRebuildIncomplete: false,
+            warnings: [] as PactiumVerificationFailure[]
+          }
+        : undefined;
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        ok: failures.length === 0,
+        dataDir: storage.dataDir,
+        ledgerSize: head.size,
+        ledgerHead: head,
+        failures,
+        ...(rebuild ? { rebuild } : {})
+      };
+    },
+
+    async compactStorage(opts: { dryRun?: boolean; reclaimPages?: number } = {}) {
+      await storage.initialize();
+      const dryRun = opts.dryRun !== false;
+      const wsKeys = storage.listProtocolObjectKeys
+        ? await storage.listProtocolObjectKeys(SCOPE_WORKSPACE)
+        : [];
+      const retainedRoots: string[] = [];
+      for (const wsId of wsKeys) {
+        const ws = asRecord(await storage.getProtocolObject(SCOPE_WORKSPACE, wsId, null));
+        for (const field of ["orderRoot", "membershipRoot", "stateRoot"]) {
+          if (typeof ws[field] === "string" && ws[field]) retainedRoots.push(ws[field] as string);
+        }
+      }
+      const gc = storage.collectGarbage
+        ? await storage.collectGarbage({
+            roots: retainedRoots,
+            sweepKinds: wsKeys.flatMap((wsId) => [
+              `index-node:ws-order:${wsId}`,
+              `index-node:ws-member:${wsId}`,
+              `index-node:ws-state:${wsId}`
+            ]),
+            dryRun
+          })
+        : { dryRun, sweptCount: 0, reachableCount: retainedRoots.length };
+      const reclaimed =
+        !dryRun && opts.reclaimPages && storage.reclaimDatabasePages
+          ? await storage.reclaimDatabasePages({ pages: opts.reclaimPages })
+          : { reclaimed: 0, supported: false };
+      return { protocol: PACTIUM_PROTOCOL, dryRun, gc, reclaimed };
+    },
+
+    async resolveBlock(cid: string) {
+      await storage.initialize();
+      return storage.getBlock(cid);
+    },
+
+    async hasBlock(cid: string) {
+      await storage.initialize();
+      return storage.hasBlock(cid);
+    },
+
+    async readLedgerHead(id?: string): Promise<PactiumLedgerHead | null> {
+      await storage.initialize();
+      return ledger.readHeadById(id);
+    },
+
+    async readLedgerLeaf(index: number) {
+      await storage.initialize();
+      return ledger.readEntry(index);
+    },
+
+    async readProtocolObject(scope: string, key: string, fallback: unknown = null) {
+      await storage.initialize();
+      return storage.getProtocolObject(scope, key, fallback);
+    },
+
+    async listProtocolObjectKeys(scope: string) {
+      await storage.initialize();
+      return storage.listProtocolObjectKeys ? storage.listProtocolObjectKeys(scope) : [];
+    },
+
+    async withMutationTransaction<T>(task: () => T | Promise<T>): Promise<T> {
+      return runInLane(task);
+    },
+
+    async close() {
+      await storage.close();
+    }
+  };
+}
+
+export { SCOPE_STATE };

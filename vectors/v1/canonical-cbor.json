@@ -1,0 +1,75 @@
+{
+  "protocol": "pactium.v1",
+  "vectorSet": "canonical-cbor",
+  "cases": [
+    {
+      "name": "integers_and_null_booleans",
+      "jsonValue": [
+        0,
+        23,
+        24,
+        255,
+        256,
+        65535,
+        65536,
+        -1,
+        -24,
+        -25,
+        -1000,
+        true,
+        false,
+        null
+      ],
+      "encodedHex": "8e0017181818ff19010019ffff1a00010000203738183903e7f5f4f6"
+    },
+    {
+      "name": "canonical_map_key_order_rfc8949",
+      "jsonValue": {
+        "aa": 3,
+        "b": 2,
+        "ab": 4,
+        "a": 1
+      },
+      "encodedHex": "a46161016162026261610362616204"
+    },
+    {
+      "name": "nested_binary_and_nfc_string",
+      "description": "Map with {bytes: 0xdeadbeef00ff, label: 'café' (NFC)}",
+      "bytesFieldHex": "deadbeef00ff",
+      "label": "café",
+      "encodedHex": "a265627974657346deadbeef00ff656c6162656c65636166c3a9"
+    }
+  ],
+  "invalidHexCases": [
+    {
+      "name": "non_canonical_uint_24_in_1byte",
+      "hex": "1817",
+      "expectedErrorCode": "cbor_non_canonical_integer"
+    },
+    {
+      "name": "float64_rejected",
+      "hex": "fb3ff8000000000000",
+      "expectedErrorCode": "cbor_unsupported_simple_or_float"
+    },
+    {
+      "name": "indefinite_array_rejected",
+      "hex": "9fff",
+      "expectedErrorCode": "cbor_indefinite_length"
+    },
+    {
+      "name": "non_canonical_map_key_order",
+      "hex": "a262616101616202",
+      "expectedErrorCode": "cbor_non_canonical_map_order"
+    },
+    {
+      "name": "duplicate_map_key",
+      "hex": "a2616101616102",
+      "expectedErrorCode": "cbor_duplicate_key"
+    },
+    {
+      "name": "trailing_bytes_rejected",
+      "hex": "0102",
+      "expectedErrorCode": "cbor_trailing_bytes"
+    }
+  ]
+}

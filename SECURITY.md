@@ -4,9 +4,9 @@
 
 | Version | Supported |
 | --- | --- |
-| 0.8.x | Yes |
-| 0.7.x | No |
-| < 0.5.0 | No |
+| 1.0.x | Yes |
+| 0.8.x | No |
+| < 0.8.0 | No |
 
 Only the latest released version receives security updates.
 
@@ -41,7 +41,7 @@ Pactium should be embedded behind the host system's security boundary.
 
 ### Preferred method
 
-Report security issues privately through [GitHub Security Advisories](https://github.com/Meshrix-Platform/Pactium/security/advisories/new).
+Report security issues privately through [GitHub Security Advisories](https://github.com/Sublica/Pactium/security/advisories/new).
 
 ### Alternative method
 
