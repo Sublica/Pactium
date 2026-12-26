@@ -344,10 +344,43 @@ test("StoragePort error guards: schema mismatch, invalid tablePrefix, direct Sql
     closeD1();
   }
 
-  // node-sqlite in-memory mode + schema mismatch on disk
+  // node-sqlite in-memory mode + schema mismatch on disk + atomic rollback on throw inside withMutationTransaction
   const memSqlite = createNodeSqliteStoragePort({ inMemory: true });
   await memSqlite.initialize();
   assert.equal((await memSqlite.reclaimDatabasePages()).supported, false);
-  await memSqlite.close();
+
+  const sqliteCore = createPactium({ storage: memSqlite });
+  await assert.rejects(
+    () =>
+      sqliteCore.withMutationTransaction(async () => {
+        await sqliteCore.recordOperation({ operationId: "op-will-rollback", workspaceId: "ws-rb" });
+        // Nested savepoint rollback inside outer transaction
+        await assert.rejects(
+          () =>
+            memSqlite.withWriteLock(async () => {
+              await memSqlite.putProtocolObject("nested", "k", { v: 1 });
+              throw new Error("inner abort");
+            }),
+          /inner abort/
+        );
+        throw new Error("outer abort");
+      }),
+    /outer abort/
+  );
+  assert.equal((await sqliteCore.doctor()).ledgerSize, 0);
+  await sqliteCore.close();
   await memSqlite.close(); // idempotent close
+
+  // Memory storage atomic rollback on throw inside withMutationTransaction
+  const memCore = createPactium({ storage: createMemoryStoragePort() });
+  await assert.rejects(
+    () =>
+      memCore.withMutationTransaction(async () => {
+        await memCore.recordOperation({ operationId: "mem-rb", workspaceId: "ws-rb" });
+        throw new Error("mem abort");
+      }),
+    /mem abort/
+  );
+  assert.equal((await memCore.doctor()).ledgerSize, 0);
+  await memCore.close();
 });

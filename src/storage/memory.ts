@@ -273,8 +273,20 @@ export function createMemoryStoragePort(options: { readonly dataDir?: string } =
       const prev = lockTail;
       lockTail = prev.then(() => next);
       await prev;
+      // Snapshot state for atomic rollback on failure
+      const blocksSnapshot = new Map(blocks);
+      const objectsSnapshot = new Map<string, Map<string, PactiumCanonicalValue>>();
+      for (const [scope, map] of objects.entries()) {
+        objectsSnapshot.set(scope, new Map(map));
+      }
       try {
         return await task();
+      } catch (err) {
+        blocks.clear();
+        for (const [k, v] of blocksSnapshot.entries()) blocks.set(k, v);
+        objects.clear();
+        for (const [s, m] of objectsSnapshot.entries()) objects.set(s, m);
+        throw err;
       } finally {
         release();
       }

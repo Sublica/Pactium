@@ -63,6 +63,7 @@ export function createNodeSqliteStoragePort(
   let db: DatabaseSync | null = null;
   let closed = false;
   let lockTail: Promise<void> = Promise.resolve();
+  let txDepth = 0;
 
   function assertOpen(): void {
     if (closed) {
@@ -365,7 +366,11 @@ export function createNodeSqliteStoragePort(
         .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
         .all() as Array<{ cid: string; kind: string; created_at: string }>;
       const swept: string[] = [];
-      if (!dryRun) database.exec("BEGIN IMMEDIATE");
+      const spName = `pactium_gc_${txDepth}`;
+      if (!dryRun) {
+        if (txDepth > 0) database.exec(`SAVEPOINT ${spName}`);
+        else database.exec("BEGIN IMMEDIATE");
+      }
       try {
         const delStmt = database.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`);
         for (const row of allRows) {
@@ -375,9 +380,19 @@ export function createNodeSqliteStoragePort(
           swept.push(row.cid);
           if (!dryRun) delStmt.run(row.cid);
         }
-        if (!dryRun) database.exec("COMMIT");
+        if (!dryRun) {
+          if (txDepth > 0) database.exec(`RELEASE SAVEPOINT ${spName}`);
+          else database.exec("COMMIT");
+        }
       } catch (err) {
-        if (!dryRun) database.exec("ROLLBACK");
+        if (!dryRun) {
+          if (txDepth > 0) {
+            database.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+            database.exec(`RELEASE SAVEPOINT ${spName}`);
+          } else {
+            database.exec("ROLLBACK");
+          }
+        }
         throw err;
       }
       return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
@@ -393,7 +408,23 @@ export function createNodeSqliteStoragePort(
     },
 
     async withWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
-      ensureDb();
+      const database = ensureDb();
+      if (txDepth > 0) {
+        const spName = `pactium_sp_${txDepth}`;
+        txDepth += 1;
+        database.exec(`SAVEPOINT ${spName}`);
+        try {
+          const result = await task();
+          database.exec(`RELEASE SAVEPOINT ${spName}`);
+          return result;
+        } catch (err) {
+          database.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+          database.exec(`RELEASE SAVEPOINT ${spName}`);
+          throw err;
+        } finally {
+          txDepth -= 1;
+        }
+      }
       let release!: () => void;
       const next = new Promise<void>((resolve) => {
         release = resolve;
@@ -401,9 +432,17 @@ export function createNodeSqliteStoragePort(
       const prev = lockTail;
       lockTail = prev.then(() => next);
       await prev;
+      txDepth = 1;
+      database.exec("BEGIN IMMEDIATE");
       try {
-        return await task();
+        const result = await task();
+        database.exec("COMMIT");
+        return result;
+      } catch (err) {
+        database.exec("ROLLBACK");
+        throw err;
       } finally {
+        txDepth = 0;
         release();
       }
     }
