@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -60,10 +61,96 @@ export function createNodeSqliteStoragePort(
   const metaTable = `${prefix}_meta`;
   const busyTimeoutMs = Math.max(100, Number(options.busyTimeoutMs ?? 5000));
 
+  interface WriteTxContext {
+    readonly depth: number;
+    readonly root: { nextSavepointId: number };
+    childLockTail: Promise<void>;
+  }
+
   let db: DatabaseSync | null = null;
   let closed = false;
   let lockTail: Promise<void> = Promise.resolve();
-  let txDepth = 0;
+  const txContext = new AsyncLocalStorage<WriteTxContext>();
+
+  async function runWithWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
+    ensureDb();
+    const parentTx = txContext.getStore();
+    if (parentTx) {
+      let releaseChild!: () => void;
+      const nextChild = new Promise<void>((resolve) => {
+        releaseChild = resolve;
+      });
+      const prevChild = parentTx.childLockTail;
+      parentTx.childLockTail = prevChild.then(() => nextChild);
+      await prevChild;
+
+      const spName = `pactium_sp_${++parentTx.root.nextSavepointId}`;
+      let savepointActive = false;
+      let activeDb: DatabaseSync | null = null;
+      const childTx: WriteTxContext = {
+        depth: parentTx.depth + 1,
+        root: parentTx.root,
+        childLockTail: Promise.resolve()
+      };
+      try {
+        activeDb = ensureDb();
+        activeDb.exec(`SAVEPOINT ${spName}`);
+        savepointActive = true;
+        const result = await txContext.run(childTx, () => task());
+        activeDb.exec(`RELEASE SAVEPOINT ${spName}`);
+        savepointActive = false;
+        return result;
+      } catch (err) {
+        if (savepointActive && activeDb) {
+          try {
+            activeDb.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
+            activeDb.exec(`RELEASE SAVEPOINT ${spName}`);
+          } catch {
+            // Preserve the original failure if rollback fails on a closed/aborted handle.
+          }
+        }
+        throw err;
+      } finally {
+        releaseChild();
+      }
+    }
+
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = lockTail;
+    lockTail = prev.then(() => next);
+    await prev;
+
+    let txActive = false;
+    let activeDb: DatabaseSync | null = null;
+    const rootTx: WriteTxContext = {
+      depth: 1,
+      root: { nextSavepointId: 0 },
+      childLockTail: Promise.resolve()
+    };
+    try {
+      activeDb = ensureDb();
+      activeDb.exec("BEGIN IMMEDIATE");
+      txActive = true;
+      const result = await txContext.run(rootTx, () => task());
+      activeDb.exec("COMMIT");
+      txActive = false;
+      return result;
+    } catch (err) {
+      if (txActive && activeDb) {
+        try {
+          activeDb.exec("ROLLBACK");
+        } catch {
+          // Preserve the original failure if rollback fails on a closed/aborted handle.
+        }
+      }
+      throw err;
+    } finally {
+      release();
+    }
+  }
 
   function assertOpen(): void {
     if (closed) {
@@ -345,57 +432,43 @@ export function createNodeSqliteStoragePort(
     },
 
     async collectGarbage(opts = {}): Promise<PactiumRecord> {
-      const database = ensureDb();
-      const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
-      const reachable = new Set<string>();
-      const queue = [...roots];
-      const refsStmt = database.prepare(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`);
-      while (queue.length > 0) {
-        const cid = queue.shift()!;
-        if (reachable.has(cid)) continue;
-        const row = refsStmt.get(cid) as { refs_json: string } | undefined;
-        if (!row) continue;
-        reachable.add(cid);
-        for (const ref of JSON.parse(row.refs_json) as string[]) {
-          if (!reachable.has(ref)) queue.push(ref);
+      const runSweep = () => {
+        const database = ensureDb();
+        const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
+        const reachable = new Set<string>();
+        const queue = [...roots];
+        const refsStmt = database.prepare(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`);
+        while (queue.length > 0) {
+          const cid = queue.shift()!;
+          if (reachable.has(cid)) continue;
+          const row = refsStmt.get(cid) as { refs_json: string } | undefined;
+          if (!row) continue;
+          reachable.add(cid);
+          for (const ref of JSON.parse(row.refs_json) as string[]) {
+            if (!reachable.has(ref)) queue.push(ref);
+          }
         }
-      }
-      const sweepKinds = opts.sweepKinds && opts.sweepKinds.length > 0 ? new Set(opts.sweepKinds) : null;
-      const dryRun = opts.dryRun !== false;
-      const allRows = database
-        .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
-        .all() as Array<{ cid: string; kind: string; created_at: string }>;
-      const swept: string[] = [];
-      const spName = `pactium_gc_${txDepth}`;
-      if (!dryRun) {
-        if (txDepth > 0) database.exec(`SAVEPOINT ${spName}`);
-        else database.exec("BEGIN IMMEDIATE");
-      }
-      try {
-        const delStmt = database.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`);
+        const sweepKinds =
+          opts.sweepKinds && opts.sweepKinds.length > 0 ? new Set(opts.sweepKinds) : null;
+        const dryRun = opts.dryRun !== false;
+        const allRows = database
+          .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
+          .all() as Array<{ cid: string; kind: string; created_at: string }>;
+        const swept: string[] = [];
+        const delStmt = dryRun ? null : database.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`);
         for (const row of allRows) {
           if (reachable.has(row.cid)) continue;
           if (sweepKinds && !sweepKinds.has(row.kind)) continue;
           if (opts.createdBefore && row.created_at >= opts.createdBefore) continue;
           swept.push(row.cid);
-          if (!dryRun) delStmt.run(row.cid);
+          if (delStmt) delStmt.run(row.cid);
         }
-        if (!dryRun) {
-          if (txDepth > 0) database.exec(`RELEASE SAVEPOINT ${spName}`);
-          else database.exec("COMMIT");
-        }
-      } catch (err) {
-        if (!dryRun) {
-          if (txDepth > 0) {
-            database.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
-            database.exec(`RELEASE SAVEPOINT ${spName}`);
-          } else {
-            database.exec("ROLLBACK");
-          }
-        }
-        throw err;
+        return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+      };
+      if (opts.dryRun === false) {
+        return runWithWriteLock(runSweep);
       }
-      return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+      return runSweep();
     },
 
     async reclaimDatabasePages(opts = {}): Promise<PactiumRecord> {
@@ -408,43 +481,7 @@ export function createNodeSqliteStoragePort(
     },
 
     async withWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
-      const database = ensureDb();
-      if (txDepth > 0) {
-        const spName = `pactium_sp_${txDepth}`;
-        txDepth += 1;
-        database.exec(`SAVEPOINT ${spName}`);
-        try {
-          const result = await task();
-          database.exec(`RELEASE SAVEPOINT ${spName}`);
-          return result;
-        } catch (err) {
-          database.exec(`ROLLBACK TO SAVEPOINT ${spName}`);
-          database.exec(`RELEASE SAVEPOINT ${spName}`);
-          throw err;
-        } finally {
-          txDepth -= 1;
-        }
-      }
-      let release!: () => void;
-      const next = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const prev = lockTail;
-      lockTail = prev.then(() => next);
-      await prev;
-      txDepth = 1;
-      database.exec("BEGIN IMMEDIATE");
-      try {
-        const result = await task();
-        database.exec("COMMIT");
-        return result;
-      } catch (err) {
-        database.exec("ROLLBACK");
-        throw err;
-      } finally {
-        txDepth = 0;
-        release();
-      }
+      return runWithWriteLock(task);
     }
   };
 }

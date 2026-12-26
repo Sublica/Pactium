@@ -384,3 +384,101 @@ test("StoragePort error guards: schema mismatch, invalid tablePrefix, direct Sql
   assert.equal((await memCore.doctor()).ledgerSize, 0);
   await memCore.close();
 });
+
+test("node-sqlite withWriteLock isolates concurrent independent transactions via AsyncLocalStorage and preserves nested savepoint semantics", async () => {
+  const storage = createNodeSqliteStoragePort({ inMemory: true });
+  await storage.initialize();
+
+  const events = [];
+  let releaseFirst;
+  const firstGate = new Promise((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  // Start two independent concurrent top-level transactions.
+  // tx1 suspends across an await boundary, writes, and then aborts.
+  // tx2 must queue on lockTail instead of entering as a fake nested savepoint,
+  // and tx2's commit must survive tx1's rollback.
+  const tx1 = storage.withWriteLock(async () => {
+    events.push("tx1:start");
+    await storage.putProtocolObject("conc", "from-tx1", { ok: false });
+    await firstGate;
+    events.push("tx1:throw");
+    throw new Error("tx1 rollback");
+  });
+
+  // Yield a microtask so tx1 is definitely inside its active transaction before tx2 starts.
+  await Promise.resolve();
+
+  const tx2 = storage.withWriteLock(async () => {
+    events.push("tx2:start");
+    // tx1 must already have rolled back before tx2 can observe storage.
+    const leaked = await storage.getProtocolObject("conc", "from-tx1", null);
+    assert.equal(leaked, null);
+    await storage.putProtocolObject("conc", "from-tx2", { ok: true });
+    events.push("tx2:commit");
+    return "tx2-ok";
+  });
+
+  // Give tx2 a chance to run if it were mistakenly bypassing lockTail.
+  await new Promise((resolve) => setTimeout(resolve, 15));
+  assert.deepEqual(events, ["tx1:start"]);
+
+  releaseFirst();
+  await assert.rejects(() => tx1, /tx1 rollback/);
+  assert.equal(await tx2, "tx2-ok");
+  assert.deepEqual(events, ["tx1:start", "tx1:throw", "tx2:start", "tx2:commit"]);
+  assert.equal(await storage.getProtocolObject("conc", "from-tx1", null), null);
+  assert.deepEqual(await storage.getProtocolObject("conc", "from-tx2", null), { ok: true });
+
+  // Inner savepoint rollback must not discard outer transaction writes; sibling nested
+  // withWriteLock calls inside one transaction must also serialize cleanly.
+  await storage.withWriteLock(async () => {
+    await storage.putProtocolObject("nested", "outer", { kept: true });
+    await assert.rejects(
+      () =>
+        storage.withWriteLock(async () => {
+          await storage.putProtocolObject("nested", "inner-fail", { kept: false });
+          throw new Error("inner savepoint fail");
+        }),
+      /inner savepoint fail/
+    );
+    const siblingOrder = [];
+    await Promise.all([
+      storage.withWriteLock(async () => {
+        siblingOrder.push("s1:begin");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        await storage.putProtocolObject("nested", "s1", { v: 1 });
+        siblingOrder.push("s1:end");
+      }),
+      storage.withWriteLock(async () => {
+        siblingOrder.push("s2:begin");
+        await storage.putProtocolObject("nested", "s2", { v: 2 });
+        siblingOrder.push("s2:end");
+      })
+    ]);
+    assert.deepEqual(siblingOrder, ["s1:begin", "s1:end", "s2:begin", "s2:end"]);
+  });
+
+  assert.deepEqual(await storage.getProtocolObject("nested", "outer", null), { kept: true });
+  assert.equal(await storage.getProtocolObject("nested", "inner-fail", null), null);
+  assert.deepEqual(await storage.getProtocolObject("nested", "s1", null), { v: 1 });
+  assert.deepEqual(await storage.getProtocolObject("nested", "s2", null), { v: 2 });
+
+  // Inner savepoint commit followed by outer rollback must roll back both.
+  await assert.rejects(
+    () =>
+      storage.withWriteLock(async () => {
+        await storage.putProtocolObject("outer-rb", "outer", { v: 1 });
+        await storage.withWriteLock(async () => {
+          await storage.putProtocolObject("outer-rb", "inner", { v: 2 });
+        });
+        throw new Error("outer fail after inner commit");
+      }),
+    /outer fail after inner commit/
+  );
+  assert.equal(await storage.getProtocolObject("outer-rb", "outer", null), null);
+  assert.equal(await storage.getProtocolObject("outer-rb", "inner", null), null);
+
+  await storage.close();
+});
