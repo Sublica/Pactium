@@ -71,6 +71,81 @@ export function createAppendOnlyEventLog(options: {
     return getEvent(String(partition), Number(seq));
   }
 
+  function computeEventHash(event: PactiumRecord): string {
+    return protocolHash(hashDomain, {
+      createdAt: event.createdAt,
+      eventId: event.eventId,
+      partition: event.partition,
+      payload: event.payload,
+      prevHash: event.prevHash,
+      seq: event.seq,
+      type: event.type
+    });
+  }
+
+  /**
+   * O(1) incremental causal verification of a single event at `seq`:
+   * verifies its own digest, its immediate predecessor link (`seq - 1`), and
+   * its immediate successor (`seq + 1`) or partition `tailHash`.
+   */
+  async function verifyEvent(partition = "default", seq: number) {
+    const meta = asRecord(
+      await storage.getProtocolObject(scope, `partition:${partition}:meta`, { count: 0, tailHash: "" })
+    );
+    const count = Number(meta.count ?? 0);
+    if (!Number.isSafeInteger(seq) || seq < 0 || seq >= count) {
+      return { ok: false, partition, seq, error: `missing_event_at_${seq}` };
+    }
+    const event = await getEvent(partition, seq);
+    if (!event) {
+      return { ok: false, partition, seq, error: `missing_event_at_${seq}` };
+    }
+    const expected = computeEventHash(event);
+    if (event.eventHash !== expected) {
+      return { ok: false, partition, seq, error: `event_hash_mismatch_at_${seq}` };
+    }
+    if (seq === 0) {
+      if (event.prevHash !== "") {
+        return { ok: false, partition, seq, error: "prev_hash_mismatch_at_0" };
+      }
+    } else {
+      const prev = await getEvent(partition, seq - 1);
+      if (!prev) {
+        return { ok: false, partition, seq, error: `missing_event_at_${seq - 1}` };
+      }
+      const prevExpected = computeEventHash(prev);
+      if (prev.eventHash !== prevExpected) {
+        return { ok: false, partition, seq, error: `event_hash_mismatch_at_${seq - 1}` };
+      }
+      if (event.prevHash !== prevExpected) {
+        return { ok: false, partition, seq, error: `prev_hash_mismatch_at_${seq}` };
+      }
+    }
+    if (seq === count - 1) {
+      if (expected !== safeText(meta.tailHash)) {
+        return { ok: false, partition, seq, error: "tail_hash_mismatch" };
+      }
+    } else {
+      const next = await getEvent(partition, seq + 1);
+      if (!next) {
+        return { ok: false, partition, seq, error: `missing_event_at_${seq + 1}` };
+      }
+      if (next.prevHash !== expected) {
+        return { ok: false, partition, seq, error: `prev_hash_mismatch_at_${seq + 1}` };
+      }
+    }
+    return { ok: true, partition, seq, eventHash: expected };
+  }
+
+  async function verifyEventById(eventId: string) {
+    const idx = await storage.getProtocolObject(scope, `event:${eventId}`, null);
+    if (!idx) {
+      return { ok: false, partition: "", seq: -1, error: "event_not_found" };
+    }
+    const { partition, seq } = asRecord(idx);
+    return verifyEvent(String(partition), Number(seq));
+  }
+
   async function verifyPartition(partition = "default") {
     const meta = asRecord(
       await storage.getProtocolObject(scope, `partition:${partition}:meta`, { count: 0, tailHash: "" })
@@ -85,15 +160,7 @@ export function createAppendOnlyEventLog(options: {
       if (event.prevHash !== prevHash) {
         return { ok: false, partition, checked: seq, error: `prev_hash_mismatch_at_${seq}` };
       }
-      const expected = protocolHash(hashDomain, {
-        createdAt: event.createdAt,
-        eventId: event.eventId,
-        partition: event.partition,
-        payload: event.payload,
-        prevHash: event.prevHash,
-        seq: event.seq,
-        type: event.type
-      });
+      const expected = computeEventHash(event);
       if (event.eventHash !== expected) {
         return { ok: false, partition, checked: seq, error: `event_hash_mismatch_at_${seq}` };
       }
@@ -111,6 +178,8 @@ export function createAppendOnlyEventLog(options: {
     append,
     getEvent,
     getEventById,
+    verifyEvent,
+    verifyEventById,
     verifyPartition
   };
 }

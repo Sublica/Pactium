@@ -117,6 +117,8 @@ export function validateBlindCommitAgainstPolicy(input: {
   readonly commit: BlindCommit;
   readonly policy: ProofPolicyConfig;
   readonly existingCommitsByHash: ReadonlyMap<string, BlindCommit>;
+  readonly existingCommitCount?: number;
+  readonly existingChildForParent?: (parentHash: string) => string | null;
   readonly epochAuthKey?: Uint8Array;
   readonly now?: string;
 }): { readonly ok: boolean; readonly failures: readonly PactiumVerificationFailure[] } {
@@ -247,7 +249,8 @@ export function validateBlindCommitAgainstPolicy(input: {
           })
         );
       }
-      if (existingCommitsByHash.size > 0 && policy.topologyMode === "linear") {
+      const totalExisting = input.existingCommitCount ?? existingCommitsByHash.size;
+      if (totalExisting > 0 && policy.topologyMode === "linear") {
         failures.push(
           createVerificationFailure({
             layer: "blind-commit",
@@ -317,20 +320,34 @@ export function validateBlindCommitAgainstPolicy(input: {
         }
         // Reject forks off an already-extended parent in linear mode
         const singleParent = commit.parentHashes[0]!;
-        for (const existing of existingCommitsByHash.values()) {
-          if (
-            existing.commitHash !== commit.commitHash &&
-            existing.parentHashes.includes(singleParent)
-          ) {
+        if (input.existingChildForParent) {
+          const existingChild = input.existingChildForParent(singleParent);
+          if (existingChild && existingChild !== commit.commitHash) {
             failures.push(
               createVerificationFailure({
                 layer: "blind-commit",
                 code: "dag_linear_fork_detected",
-                message: `Parent ${singleParent} already has child ${existing.commitHash} in linear topology.`,
-                evidenceRef: existing.commitHash
+                message: `Parent ${singleParent} already has child ${existingChild} in linear topology.`,
+                evidenceRef: existingChild
               })
             );
-            break;
+          }
+        } else {
+          for (const existing of existingCommitsByHash.values()) {
+            if (
+              existing.commitHash !== commit.commitHash &&
+              existing.parentHashes.includes(singleParent)
+            ) {
+              failures.push(
+                createVerificationFailure({
+                  layer: "blind-commit",
+                  code: "dag_linear_fork_detected",
+                  message: `Parent ${singleParent} already has child ${existing.commitHash} in linear topology.`,
+                  evidenceRef: existing.commitHash
+                })
+              );
+              break;
+            }
           }
         }
       } else if (maxParentSeq >= 0 && commit.seq <= maxParentSeq) {

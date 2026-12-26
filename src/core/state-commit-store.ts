@@ -145,7 +145,10 @@ export function createStateCommitStore(options: {
     });
   }
 
-  async function verifyCommit(commitId: string): Promise<PactiumCommitVerification> {
+  async function verifyCommit(
+    commitId: string,
+    opts: { readonly fullPartitionAudit?: boolean } = {}
+  ): Promise<PactiumCommitVerification> {
     const raw = await storage.getProtocolObject(scopes.stateCommit, commitId, null);
     if (!raw) return { ok: false, error: "commit_not_found" };
     const commit = asRecord(raw);
@@ -165,9 +168,13 @@ export function createStateCommitStore(options: {
     ) {
       return { ok: false, error: "commit_event_mismatch" };
     }
-    const partitionCheck = await eventLog.verifyPartition(safeText(commit.namespace, "default"));
-    if (!partitionCheck.ok) {
-      return { ok: false, error: partitionCheck.error || "event_partition_invalid" };
+    const namespace = safeText(commit.namespace, "default");
+    const eventCheck =
+      !opts.fullPartitionAudit && typeof eventLog.verifyEvent === "function"
+        ? await eventLog.verifyEvent(namespace, Number(event.seq))
+        : await eventLog.verifyPartition(namespace);
+    if (!eventCheck.ok) {
+      return { ok: false, error: eventCheck.error || "event_partition_invalid" };
     }
     const expectedDetailsHash = protocolHash("state.commit", {
       mutations: asArray(commit.mutations),

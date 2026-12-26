@@ -8,7 +8,7 @@ import type {
   PactiumRecord,
   PactiumStoragePort
 } from "../protocol/types.js";
-import { decodeStrictStandardBase64, encodeStandardBase64 } from "../shared/bytes.js";
+import { decodeStrictStandardBase64 } from "../shared/bytes.js";
 import { asArray, nowIso } from "../shared/records.js";
 
 export interface DurableObjectSqliteStorageOptions {
@@ -82,6 +82,7 @@ export function createDurableObjectSqliteStoragePort(
   const metaTable = `${prefix}_meta`;
 
   let initialized = false;
+  let hasLegacyB64Col = false;
   let closed = false;
   let lockTail: Promise<void> = Promise.resolve();
 
@@ -110,9 +111,18 @@ export function createDurableObjectSqliteStoragePort(
         byte_length INTEGER NOT NULL,
         created_at TEXT NOT NULL,
         is_raw INTEGER NOT NULL,
-        payload_b64 TEXT NOT NULL
+        payload BLOB NOT NULL
       )`
     );
+    const cols = sql
+      .exec<{ name: string }>(`SELECT name FROM pragma_table_info('${blocksTable}')`)
+      .toArray()
+      .map((c) => c.name);
+    const hasPayloadCol = cols.includes("payload");
+    hasLegacyB64Col = cols.includes("payload_b64");
+    if (!hasPayloadCol) {
+      sql.exec(`ALTER TABLE ${blocksTable} ADD COLUMN payload BLOB`);
+    }
     sql.exec(
       `CREATE INDEX IF NOT EXISTS ${blocksTable}_kind_idx ON ${blocksTable}(kind)`
     );
@@ -189,19 +199,35 @@ export function createDurableObjectSqliteStoragePort(
     const kind = String(opts.kind || (isRaw ? "raw" : "canonical"));
     const codec = String(opts.codec || (isRaw ? "raw-bytes" : "pactium-jcs"));
     const createdAt = typeof opts.createdAt === "string" ? opts.createdAt : nowIso();
-    const payloadB64 = encodeStandardBase64(bytes);
-    sql.exec(
-      `INSERT INTO ${blocksTable} (cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload_b64)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      cid,
-      kind,
-      codec,
-      JSON.stringify(refs),
-      bytes.byteLength,
-      createdAt,
-      isRaw ? 1 : 0,
-      payloadB64
-    );
+    const payloadBlob = bytes.slice();
+    if (hasLegacyB64Col) {
+      sql.exec(
+        `INSERT INTO ${blocksTable} (cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload, payload_b64)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        cid,
+        kind,
+        codec,
+        JSON.stringify(refs),
+        bytes.byteLength,
+        createdAt,
+        isRaw ? 1 : 0,
+        payloadBlob,
+        ""
+      );
+    } else {
+      sql.exec(
+        `INSERT INTO ${blocksTable} (cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        cid,
+        kind,
+        codec,
+        JSON.stringify(refs),
+        bytes.byteLength,
+        createdAt,
+        isRaw ? 1 : 0,
+        payloadBlob
+      );
+    }
     return {
       cid,
       kind,
@@ -274,6 +300,9 @@ export function createDurableObjectSqliteStoragePort(
 
     async getBlock(cid: string): Promise<(PactiumRecord & { bytes?: Uint8Array }) | null> {
       ensureSchemaSync();
+      const selectCols = hasLegacyB64Col
+        ? "cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload, payload_b64"
+        : "cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload";
       const rows = sql
         .exec<{
           cid: string;
@@ -283,16 +312,15 @@ export function createDurableObjectSqliteStoragePort(
           byte_length: number;
           created_at: string;
           is_raw: number;
-          payload_b64: string;
-        }>(
-          `SELECT cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload_b64
-           FROM ${blocksTable} WHERE cid = ?`,
-          cid
-        )
+          payload: unknown;
+          payload_b64?: string | null;
+        }>(`SELECT ${selectCols} FROM ${blocksTable} WHERE cid = ?`, cid)
         .toArray();
       if (rows.length === 0) return null;
       const row = rows[0]!;
-      const bytes = toBytesFromSqlValue(row.payload_b64);
+      const rawPayload =
+        row.payload !== null && row.payload !== undefined ? row.payload : row.payload_b64;
+      const bytes = toBytesFromSqlValue(rawPayload);
       const isRaw = Number(row.is_raw) === 1;
       return {
         cid: row.cid,

@@ -50,7 +50,19 @@ const SCOPE_WORKSPACE = "core:workspace";
 const SCOPE_CAUSALITY = "core:causality";
 const SCOPE_STATE = "core:state";
 const SCOPE_DAG_COMMIT = "core:dag-commit";
+const SCOPE_DAG_META = "core:dag-meta";
+const SCOPE_DAG_CHILD = "core:dag-child";
 const SCOPE_SNAPSHOT = "core:snapshot";
+
+interface PersistedDagMeta {
+  readonly commitCount: number;
+  readonly heads: readonly string[];
+  readonly initialized: true;
+}
+
+function compareUtf16(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
 
 function padOrdinal(value: number): string {
   return String(Math.max(0, Math.floor(value))).padStart(12, "0");
@@ -203,6 +215,48 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     return map;
   }
 
+  async function loadDagMeta(ledgerId: string): Promise<PersistedDagMeta> {
+    const raw = await storage.getProtocolObject(SCOPE_DAG_META, ledgerId, null);
+    if (raw && typeof raw === "object") {
+      const rec = asRecord(raw);
+      if (rec.initialized === true && Array.isArray(rec.heads)) {
+        return {
+          commitCount: Math.max(0, Number(rec.commitCount ?? 0)),
+          heads: rec.heads.map(String),
+          initialized: true
+        };
+      }
+    }
+    // One-time lazy hydration for pre-upgrade ledgers that already have persisted commits.
+    const existing = await loadDagCommitsMap(ledgerId);
+    if (existing.size === 0) {
+      const emptyMeta: PersistedDagMeta = { commitCount: 0, heads: [], initialized: true };
+      return emptyMeta;
+    }
+    const dagStatus = verifyDagGraph({
+      commits: [...existing.values()],
+      topologyMode: policy.topologyMode
+    });
+    if (policy.topologyMode === "linear") {
+      for (const commit of existing.values()) {
+        if (commit.parentHashes.length === 1) {
+          await storage.putProtocolObject(
+            SCOPE_DAG_CHILD,
+            `${ledgerId}:${commit.parentHashes[0]!}`,
+            commit.commitHash
+          );
+        }
+      }
+    }
+    const hydrated: PersistedDagMeta = {
+      commitCount: existing.size,
+      heads: [...dagStatus.heads],
+      initialized: true
+    };
+    await storage.putProtocolObject(SCOPE_DAG_META, ledgerId, hydrated);
+    return hydrated;
+  }
+
   async function appendBlindCommit(input: {
     readonly commit: BlindCommit;
     readonly epochAuthKey?: Uint8Array;
@@ -210,30 +264,86 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     return runInLane(async () => {
       const { commit, epochAuthKey } = input;
       const ledgerId = safeText(commit?.ledgerId);
-      const existing = await loadDagCommitsMap(ledgerId);
+      const dagMeta = await loadDagMeta(ledgerId);
+      const commitScope = `${SCOPE_DAG_COMMIT}:${ledgerId}`;
+
+      // O(parents) incremental validation: fetch only self + declared parent commits.
+      const lookupMap = new Map<string, BlindCommit>();
+      const selfRaw =
+        commit && typeof commit.commitHash === "string" && commit.commitHash
+          ? await storage.getProtocolObject(commitScope, commit.commitHash, null)
+          : null;
+      const alreadyExists = Boolean(selfRaw && typeof selfRaw === "object");
+      if (alreadyExists) {
+        const selfCommit = selfRaw as BlindCommit;
+        lookupMap.set(selfCommit.commitHash, selfCommit);
+      }
+
+      const declaredParents = Array.isArray(commit?.parentHashes) ? commit.parentHashes : [];
+      for (const parentHash of declaredParents) {
+        if (typeof parentHash !== "string" || !parentHash || lookupMap.has(parentHash)) continue;
+        const parentRaw = await storage.getProtocolObject(commitScope, parentHash, null);
+        if (parentRaw && typeof parentRaw === "object") {
+          const parentCommit = parentRaw as BlindCommit;
+          lookupMap.set(parentCommit.commitHash, parentCommit);
+        }
+      }
+
+      let linearChildHash: string | null = null;
+      if (policy.topologyMode === "linear" && declaredParents.length === 1) {
+        const childRaw = await storage.getProtocolObject(
+          SCOPE_DAG_CHILD,
+          `${ledgerId}:${declaredParents[0]!}`,
+          null
+        );
+        if (typeof childRaw === "string" && childRaw) {
+          linearChildHash = childRaw;
+        }
+      }
+
       const validation = validateBlindCommitAgainstPolicy({
         commit,
         policy,
-        existingCommitsByHash: existing,
+        existingCommitsByHash: lookupMap,
+        existingCommitCount: dagMeta.commitCount,
+        existingChildForParent:
+          policy.topologyMode === "linear"
+            ? (parentHash) => (declaredParents[0] === parentHash ? linearChildHash : null)
+            : undefined,
         epochAuthKey
       });
       if (!validation.ok) {
-        const dagStatus = verifyDagGraph({
-          commits: [...existing.values()],
-          topologyMode: policy.topologyMode
-        });
         return {
           ok: false,
           commit,
-          heads: dagStatus.heads,
+          heads: Object.freeze([...dagMeta.heads]),
           failures: validation.failures
         };
       }
 
       // Idempotent replay if exact commitHash already persisted
-      if (!existing.has(commit.commitHash)) {
-        await storage.putProtocolObject(`${SCOPE_DAG_COMMIT}:${ledgerId}`, commit.commitHash, commit);
-        existing.set(commit.commitHash, commit);
+      if (!alreadyExists) {
+        await storage.putProtocolObject(commitScope, commit.commitHash, commit);
+        const parentSet = new Set(commit.parentHashes);
+        const nextHeads = dagMeta.heads.filter((h) => !parentSet.has(h));
+        if (!nextHeads.includes(commit.commitHash)) {
+          nextHeads.push(commit.commitHash);
+        }
+        nextHeads.sort(compareUtf16);
+        const updatedMeta: PersistedDagMeta = {
+          commitCount: dagMeta.commitCount + 1,
+          heads: nextHeads,
+          initialized: true
+        };
+        await storage.putProtocolObject(SCOPE_DAG_META, ledgerId, updatedMeta);
+        if (policy.topologyMode === "linear" && commit.parentHashes.length === 1) {
+          await storage.putProtocolObject(
+            SCOPE_DAG_CHILD,
+            `${ledgerId}:${commit.parentHashes[0]!}`,
+            commit.commitHash
+          );
+        }
+
         const appendResult = await ledger.append(
           {
             factType: "blind.commit",
@@ -246,30 +356,22 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
           },
           { timestamp: commit.createdAt }
         );
-        const dagStatus = verifyDagGraph({
-          commits: [...existing.values()],
-          topologyMode: policy.topologyMode
-        });
         return {
           ok: true,
           commit,
           ledgerHead: appendResult.head,
           inclusionProof: appendResult.inclusionProof,
-          heads: dagStatus.heads,
+          heads: Object.freeze(nextHeads),
           failures: []
         };
       }
 
       const currentHead = await ledger.head();
-      const dagStatus = verifyDagGraph({
-        commits: [...existing.values()],
-        topologyMode: policy.topologyMode
-      });
       return {
         ok: true,
         commit,
         ledgerHead: currentHead,
-        heads: dagStatus.heads,
+        heads: Object.freeze([...dagMeta.heads]),
         failures: []
       };
     });
@@ -288,9 +390,9 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
   }
 
   async function getDagHeads(ledgerId: string): Promise<readonly string[]> {
-    const commits = await listDagCommits(ledgerId);
-    const res = verifyDagGraph({ commits, topologyMode: policy.topologyMode });
-    return res.heads;
+    await storage.initialize();
+    const dagMeta = await loadDagMeta(ledgerId);
+    return Object.freeze([...dagMeta.heads]);
   }
 
   async function verifyDagConsistency(input: {
@@ -343,10 +445,25 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
             !protectedHeads.has(commit.commitHash)
           ) {
             await storage.deleteProtocolObject(`${SCOPE_DAG_COMMIT}:${cp.ledgerId}`, commit.commitHash);
+            if (policy.topologyMode === "linear") {
+              await storage.deleteProtocolObject(SCOPE_DAG_CHILD, `${cp.ledgerId}:${commit.commitHash}`);
+            }
+            commitsMap.delete(commit.commitHash);
             prunedCommitHashes.push(commit.commitHash);
           }
         }
         prunedCommitHashes.sort();
+        if (prunedCommitHashes.length > 0) {
+          const remainingStatus = verifyDagGraph({
+            commits: [...commitsMap.values()],
+            topologyMode: policy.topologyMode
+          });
+          await storage.putProtocolObject(SCOPE_DAG_META, cp.ledgerId, {
+            commitCount: commitsMap.size,
+            heads: [...remainingStatus.heads],
+            initialized: true
+          });
+        }
       }
 
       return {

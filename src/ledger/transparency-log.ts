@@ -315,17 +315,185 @@ export function createLedgerTransparencyLog(options: {
   const ledgerId = options.ledgerId || "pactium-operation-ledger";
   const SCOPE_META = `ledger:${ledgerId}:meta`;
   const SCOPE_ENTRY = `ledger:${ledgerId}:entry`;
+  const SCOPE_NODE = `ledger:${ledgerId}:node`;
   const SCOPE_HEAD = `ledger:${ledgerId}:head`;
 
-  async function loadLeafHashes(): Promise<string[]> {
+  function nodeKey(level: number, index: number): string {
+    return `${level}:${index}`;
+  }
+
+  function isPowerOfTwo(n: number): boolean {
+    return n > 0 && (n & (n - 1)) === 0;
+  }
+
+  function log2ExactPowerOfTwo(n: number): number {
+    let level = 0;
+    let v = n;
+    while (v > 1) {
+      v /= 2;
+      level += 1;
+    }
+    return level;
+  }
+
+  async function ensureCompactFrontier(
+    nodeCache: Map<string, string>
+  ): Promise<{
+    readonly meta: PactiumRecord;
+    readonly range: ReturnType<typeof createCompactRange>;
+  }> {
     const meta = asRecord(await storage.getProtocolObject(SCOPE_META, "state", null));
     const size = Number(meta.size ?? 0);
-    const hashes: string[] = [];
-    for (let i = 0; i < size; i += 1) {
-      const entry = asRecord(await storage.getProtocolObject(SCOPE_ENTRY, String(i), null));
-      hashes.push(String(entry.leafHash || ""));
+    const storedRange = meta.compactRange ? asRecord(meta.compactRange) : null;
+    if (
+      storedRange &&
+      Number(storedRange.size) === size &&
+      Array.isArray(storedRange.hashes)
+    ) {
+      return {
+        meta,
+        range: createCompactRange({
+          size,
+          hashes: storedRange.hashes as string[]
+        })
+      };
     }
-    return hashes;
+
+    // One-time lazy hydration for pre-upgrade ledgers that lack persisted compactRange/nodes.
+    const range = createCompactRange();
+    if (size > 0) {
+      const stack: string[] = [];
+      for (let i = 0; i < size; i += 1) {
+        const entry = asRecord(await storage.getProtocolObject(SCOPE_ENTRY, String(i), null));
+        const leafHash = String(entry.leafHash || "");
+        nodeCache.set(nodeKey(0, i), leafHash);
+        let current = leafHash;
+        let count = i;
+        let level = 0;
+        while ((count & 1) === 1) {
+          const left = stack.pop()!;
+          current = ledgerNodeHash(left, current);
+          count = Math.floor(count / 2);
+          level += 1;
+          const key = nodeKey(level, count);
+          nodeCache.set(key, current);
+          await storage.putProtocolObject(SCOPE_NODE, key, current);
+        }
+        stack.push(current);
+        range.append(leafHash);
+      }
+      await storage.putProtocolObject(SCOPE_META, "state", {
+        ...meta,
+        compactRange: range.snapshot()
+      });
+    }
+    return { meta, range };
+  }
+
+  async function readCompleteSubtreeHash(
+    level: number,
+    index: number,
+    nodeCache: Map<string, string>
+  ): Promise<string> {
+    const key = nodeKey(level, index);
+    const cached = nodeCache.get(key);
+    if (cached !== undefined) return cached;
+    if (level === 0) {
+      const entry = asRecord(await storage.getProtocolObject(SCOPE_ENTRY, String(index), null));
+      const hash = String(entry.leafHash || "");
+      nodeCache.set(key, hash);
+      return hash;
+    }
+    const stored = await storage.getProtocolObject(SCOPE_NODE, key, null);
+    if (typeof stored === "string" && stored) {
+      nodeCache.set(key, stored);
+      return stored;
+    }
+    // Defensive fallback if an internal node was absent: derive recursively from children.
+    const left = await readCompleteSubtreeHash(level - 1, index * 2, nodeCache);
+    const right = await readCompleteSubtreeHash(level - 1, index * 2 + 1, nodeCache);
+    const combined = ledgerNodeHash(left, right);
+    nodeCache.set(key, combined);
+    return combined;
+  }
+
+  /**
+   * Computes RFC 6962 MTH(D[start..end)) in O(log(end - start)) using persisted
+   * complete power-of-two subtree hashes. Precondition: `start` is aligned to the
+   * highest power of two <= (end - start) (always true in RFC 6962 proof paths).
+   */
+  async function computeSubtreeRoot(
+    start: number,
+    end: number,
+    nodeCache: Map<string, string>
+  ): Promise<string> {
+    const len = end - start;
+    if (len <= 0) return emptyTreeHash();
+    if (isPowerOfTwo(len)) {
+      const level = log2ExactPowerOfTwo(len);
+      return readCompleteSubtreeHash(level, Math.floor(start / len), nodeCache);
+    }
+    // Decompose `len` from highest set power-of-two down to lowest, then fold right-to-left.
+    const parts: string[] = [];
+    let cursor = start;
+    let remaining = len;
+    while (remaining > 0) {
+      let step = 1;
+      let level = 0;
+      while (step * 2 <= remaining) {
+        step *= 2;
+        level += 1;
+      }
+      parts.push(await readCompleteSubtreeHash(level, Math.floor(cursor / step), nodeCache));
+      cursor += step;
+      remaining -= step;
+    }
+    let acc = parts[parts.length - 1]!;
+    for (let i = parts.length - 2; i >= 0; i -= 1) {
+      acc = ledgerNodeHash(parts[i]!, acc);
+    }
+    return acc;
+  }
+
+  async function buildInclusionPath(
+    start: number,
+    end: number,
+    index: number,
+    nodeCache: Map<string, string>
+  ): Promise<string[]> {
+    const size = end - start;
+    if (size <= 1) return [];
+    const k = largestPowerOfTwoLessThan(size);
+    if (index < k) {
+      const sub = await buildInclusionPath(start, start + k, index, nodeCache);
+      const rightRoot = await computeSubtreeRoot(start + k, end, nodeCache);
+      return [...sub, rightRoot];
+    }
+    const sub = await buildInclusionPath(start + k, end, index - k, nodeCache);
+    const leftRoot = await computeSubtreeRoot(start, start + k, nodeCache);
+    return [...sub, leftRoot];
+  }
+
+  async function buildConsistencyPath(
+    start: number,
+    end: number,
+    firstSize: number,
+    complete: boolean,
+    nodeCache: Map<string, string>
+  ): Promise<string[]> {
+    const secondSize = end - start;
+    if (firstSize === secondSize) {
+      return complete ? [] : [await computeSubtreeRoot(start, end, nodeCache)];
+    }
+    const k = largestPowerOfTwoLessThan(secondSize);
+    if (firstSize <= k) {
+      const sub = await buildConsistencyPath(start, start + k, firstSize, complete, nodeCache);
+      const rightRoot = await computeSubtreeRoot(start + k, end, nodeCache);
+      return [...sub, rightRoot];
+    }
+    const sub = await buildConsistencyPath(start + k, end, firstSize - k, false, nodeCache);
+    const leftRoot = await computeSubtreeRoot(start, start + k, nodeCache);
+    return [...sub, leftRoot];
   }
 
   async function head(): Promise<PactiumLedgerHead> {
@@ -358,13 +526,17 @@ export function createLedgerTransparencyLog(options: {
     readonly consistencyProof: LedgerConsistencyProof;
   }> {
     await storage.initialize();
+    const nodeCache = new Map<string, string>();
     const previousHead = await head();
-    const existingHashes = await loadLeafHashes();
+    const { range } = await ensureCompactFrontier(nodeCache);
     const createdAt = opts.timestamp || nowIso();
 
+    // Maintain a parallel copy of the frontier stack to persist newly completed internal nodes
+    // (each complete power-of-two subtree is formed once and written in O(1) amortized).
+    const frontierStack = [...range.hashes];
     const appendedEntries: PactiumRecord[] = [];
     for (let i = 0; i < entriesInput.length; i += 1) {
-      const index = existingHashes.length;
+      const index = range.size;
       const raw = asRecord(entriesInput[i]);
       const leafPayload = normalizeCanonicalValue({
         protocol: PACTIUM_PROTOCOL,
@@ -386,14 +558,30 @@ export function createLedgerTransparencyLog(options: {
         createdAt: typeof raw.timestamp === "string" ? raw.timestamp : createdAt
       };
       await storage.putProtocolObject(SCOPE_ENTRY, String(index), record);
-      existingHashes.push(leafHash);
+      nodeCache.set(nodeKey(0, index), leafHash);
+
+      let current = leafHash;
+      let count = index;
+      let level = 0;
+      while ((count & 1) === 1) {
+        const left = frontierStack.pop()!;
+        current = ledgerNodeHash(left, current);
+        count = Math.floor(count / 2);
+        level += 1;
+        const key = nodeKey(level, count);
+        nodeCache.set(key, current);
+        await storage.putProtocolObject(SCOPE_NODE, key, current);
+      }
+      frontierStack.push(current);
+      range.append(leafHash);
       appendedEntries.push(record);
     }
 
-    const nextRootHash = computeMerkleTreeRoot(existingHashes);
+    const nextSize = range.size;
+    const nextRootHash = range.rootHash();
     const headId = createId("ledger_head", {
       ledgerId,
-      size: existingHashes.length,
+      size: nextSize,
       rootHash: nextRootHash,
       previousHeadId: previousHead.headId || ""
     });
@@ -401,7 +589,7 @@ export function createLedgerTransparencyLog(options: {
       protocol: PACTIUM_PROTOCOL,
       schema: PACTIUM_SCHEMA_VERSION,
       ledgerId,
-      size: existingHashes.length,
+      size: nextSize,
       rootHash: nextRootHash,
       root: nextRootHash,
       headId,
@@ -410,21 +598,116 @@ export function createLedgerTransparencyLog(options: {
     };
 
     await storage.putProtocolObject(SCOPE_HEAD, headId, nextHead);
-    await storage.putProtocolObject(SCOPE_META, "state", nextHead);
-
-    const consistencyProof = createLedgerConsistencyProof({
-      oldHead: previousHead,
-      newLeafHashes: existingHashes
+    await storage.putProtocolObject(SCOPE_META, "state", {
+      ...nextHead,
+      compactRange: range.snapshot()
     });
-    const items = appendedEntries.map((entry) => ({
-      entry,
-      inclusionProof: createLedgerInclusionProof({
-        leafHashes: existingHashes,
-        index: Number(entry.index)
-      })
-    }));
+
+    const consistencyPath =
+      previousHead.size === 0 || previousHead.size === nextSize
+        ? []
+        : await buildConsistencyPath(0, nextSize, previousHead.size, true, nodeCache);
+    const consistencyProof: LedgerConsistencyProof = Object.freeze({
+      protocol: PACTIUM_PROTOCOL,
+      proofType: PACTIUM_PROOF_TYPES.ledgerConsistency,
+      firstSize: previousHead.size,
+      secondSize: nextSize,
+      firstRootHash: previousHead.size === 0 ? emptyTreeHash() : previousHead.rootHash,
+      secondRootHash: nextRootHash,
+      consistencyPath: Object.freeze(consistencyPath)
+    });
+
+    const items: Array<{ readonly entry: PactiumRecord; readonly inclusionProof: LedgerInclusionProof }> = [];
+    for (const entry of appendedEntries) {
+      const idx = Number(entry.index);
+      const auditPath = await buildInclusionPath(0, nextSize, idx, nodeCache);
+      items.push({
+        entry,
+        inclusionProof: Object.freeze({
+          protocol: PACTIUM_PROTOCOL,
+          proofType: PACTIUM_PROOF_TYPES.ledgerInclusion,
+          index: idx,
+          treeSize: nextSize,
+          leafHash: String(entry.leafHash),
+          rootHash: nextRootHash,
+          auditPath: Object.freeze(auditPath)
+        })
+      });
+    }
 
     return { head: nextHead, previousHead, items, consistencyProof };
+  }
+
+  async function getInclusionProof(index: number, treeSize?: number): Promise<LedgerInclusionProof> {
+    await storage.initialize();
+    const nodeCache = new Map<string, string>();
+    const current = await head();
+    await ensureCompactFrontier(nodeCache);
+    const targetSize = treeSize !== undefined ? Number(treeSize) : current.size;
+    if (
+      !Number.isSafeInteger(index) ||
+      !Number.isSafeInteger(targetSize) ||
+      targetSize <= 0 ||
+      targetSize > current.size ||
+      index < 0 ||
+      index >= targetSize
+    ) {
+      throw new RangeError(`Inclusion proof index ${index} out of bounds for size ${targetSize}.`);
+    }
+    const leafHash = await readCompleteSubtreeHash(0, index, nodeCache);
+    const rootHash =
+      targetSize === current.size
+        ? current.rootHash
+        : await computeSubtreeRoot(0, targetSize, nodeCache);
+    const auditPath = await buildInclusionPath(0, targetSize, index, nodeCache);
+    return Object.freeze({
+      protocol: PACTIUM_PROTOCOL,
+      proofType: PACTIUM_PROOF_TYPES.ledgerInclusion,
+      index,
+      treeSize: targetSize,
+      leafHash,
+      rootHash,
+      auditPath: Object.freeze(auditPath)
+    });
+  }
+
+  async function getConsistencyProof(
+    firstSize: number,
+    secondSize?: number
+  ): Promise<LedgerConsistencyProof> {
+    await storage.initialize();
+    const nodeCache = new Map<string, string>();
+    const current = await head();
+    await ensureCompactFrontier(nodeCache);
+    const targetSecond = secondSize !== undefined ? Number(secondSize) : current.size;
+    if (
+      !Number.isSafeInteger(firstSize) ||
+      !Number.isSafeInteger(targetSecond) ||
+      firstSize < 0 ||
+      firstSize > targetSecond ||
+      targetSecond > current.size
+    ) {
+      throw new RangeError(`Invalid consistency sizes: firstSize=${firstSize}, secondSize=${targetSecond}.`);
+    }
+    const firstRootHash =
+      firstSize === 0 ? emptyTreeHash() : await computeSubtreeRoot(0, firstSize, nodeCache);
+    const secondRootHash =
+      targetSecond === current.size
+        ? current.rootHash
+        : await computeSubtreeRoot(0, targetSecond, nodeCache);
+    const consistencyPath =
+      firstSize === 0 || firstSize === targetSecond
+        ? []
+        : await buildConsistencyPath(0, targetSecond, firstSize, true, nodeCache);
+    return Object.freeze({
+      protocol: PACTIUM_PROTOCOL,
+      proofType: PACTIUM_PROOF_TYPES.ledgerConsistency,
+      firstSize,
+      secondSize: targetSecond,
+      firstRootHash,
+      secondRootHash,
+      consistencyPath: Object.freeze(consistencyPath)
+    });
   }
 
   async function append(
@@ -487,6 +770,8 @@ export function createLedgerTransparencyLog(options: {
     ledgerId,
     append,
     appendBatch,
+    getInclusionProof,
+    getConsistencyProof,
     head,
     readEntry,
     readHeadById,
