@@ -62,7 +62,7 @@ test("ProofPolicyConfig validation guards", () => {
     ProofPolicyError
   );
   assert.throws(
-    () => validateProofPolicyConfig({ ...valid, quorumPolicy: { ...valid.quorumPolicy, maxSignatures: 10 } }),
+    () => validateProofPolicyConfig({ ...valid, quorumPolicy: { ...valid.quorumPolicy, maxSignatures: 65 } }),
     ProofPolicyError
   );
   assert.throws(
@@ -300,6 +300,11 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
   assert.equal((await pactium.getLatestSnapshot(ledgerId))?.checkpoint.transitionHash, snapProof.checkpoint.transitionHash);
   assert.equal(await pactium.getDagCommit(ledgerId, cA.commitHash), null);
   assert.ok(await pactium.getDagCommit(ledgerId, cM.commitHash));
+
+  // Post-compaction DAG consistency must succeed with recorded compacted frontier anchors
+  const postCompactDag = await pactium.verifyDagConsistency({ ledgerId });
+  assert.equal(postCompactDag.ok, true);
+  assert.deepEqual(postCompactDag.heads, [cM.commitHash]);
 
   await pactium.close();
 });

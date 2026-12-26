@@ -2,7 +2,11 @@ import { normalizeCanonicalValue } from "../canonical/jcs.js";
 import { validateBlindCommitAgainstPolicy, verifyDagConsistency as verifyDagGraph } from "../dag/hash-dag.js";
 import { createVerifiableIndexEngine } from "../index-engine/snapshot-merkle-index.js";
 import { advanceTrustedHead as advanceTrustedLedgerHead } from "../ledger/signed-head.js";
-import { createLedgerTransparencyLog } from "../ledger/transparency-log.js";
+import {
+  createLedgerTransparencyLog,
+  emptyTreeHash,
+  verifyLedgerConsistencyProof
+} from "../ledger/transparency-log.js";
 import { buildProofBundle } from "../proof/bundle.js";
 import {
   createProofRef,
@@ -57,7 +61,33 @@ const SCOPE_SNAPSHOT = "core:snapshot";
 interface PersistedDagMeta {
   readonly commitCount: number;
   readonly heads: readonly string[];
+  readonly compactedAnchors?: readonly string[];
   readonly initialized: true;
+}
+
+interface AsyncLaneContext {
+  readonly token: symbol;
+  childTail: Promise<void>;
+}
+
+interface AsyncContextStore<T> {
+  getStore(): T | undefined;
+  run<R>(store: T, fn: () => R): R;
+}
+
+function createAsyncLaneContextStore(): AsyncContextStore<AsyncLaneContext> | null {
+  const g = globalThis as {
+    AsyncLocalStorage?: new <V>() => AsyncContextStore<V>;
+    process?: {
+      getBuiltinModule?: (id: string) => {
+        AsyncLocalStorage?: new <V>() => AsyncContextStore<V>;
+      } | undefined;
+    };
+  };
+  const Ctor =
+    g.AsyncLocalStorage ??
+    g.process?.getBuiltinModule?.("node:async_hooks")?.AsyncLocalStorage;
+  return typeof Ctor === "function" ? new Ctor<AsyncLaneContext>() : null;
 }
 
 function compareUtf16(left: string, right: string): number {
@@ -92,10 +122,30 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
   const repairPlanner = createRepairPlanner();
 
   let laneTail: Promise<void> = Promise.resolve();
-  let inLane = false;
+  let activeLaneToken: symbol | null = null;
+  const laneContext = createAsyncLaneContextStore();
 
   async function runInLane<T>(task: () => T | Promise<T>): Promise<T> {
-    if (inLane) return task();
+    const parentCtx = laneContext?.getStore();
+    if (parentCtx && activeLaneToken !== null && parentCtx.token === activeLaneToken) {
+      let releaseChild!: () => void;
+      const nextChild = new Promise<void>((resolve) => {
+        releaseChild = resolve;
+      });
+      const prevChild = parentCtx.childTail;
+      parentCtx.childTail = prevChild.then(() => nextChild);
+      await prevChild;
+      const childCtx: AsyncLaneContext = {
+        token: activeLaneToken,
+        childTail: Promise.resolve()
+      };
+      try {
+        return await laneContext!.run(childCtx, () => task());
+      } finally {
+        releaseChild();
+      }
+    }
+
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
       release = resolve;
@@ -103,15 +153,24 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const prev = laneTail;
     laneTail = prev.then(() => next);
     await prev;
-    inLane = true;
-    try {
+
+    const token = Symbol("pactium-lane");
+    activeLaneToken = token;
+    const rootCtx: AsyncLaneContext = {
+      token,
+      childTail: Promise.resolve()
+    };
+    const execute = async (): Promise<T> => {
       await storage.initialize();
       if (storage.withWriteLock) {
         return await storage.withWriteLock(task);
       }
       return await task();
+    };
+    try {
+      return laneContext ? await laneContext.run(rootCtx, execute) : await execute();
     } finally {
-      inLane = false;
+      activeLaneToken = null;
       release();
     }
   }
@@ -220,9 +279,13 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     if (raw && typeof raw === "object") {
       const rec = asRecord(raw);
       if (rec.initialized === true && Array.isArray(rec.heads)) {
+        const compactedAnchors = Array.isArray(rec.compactedAnchors)
+          ? rec.compactedAnchors.map(String)
+          : [];
         return {
           commitCount: Math.max(0, Number(rec.commitCount ?? 0)),
           heads: rec.heads.map(String),
+          compactedAnchors,
           initialized: true
         };
       }
@@ -230,7 +293,12 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     // One-time lazy hydration for pre-upgrade ledgers that already have persisted commits.
     const existing = await loadDagCommitsMap(ledgerId);
     if (existing.size === 0) {
-      const emptyMeta: PersistedDagMeta = { commitCount: 0, heads: [], initialized: true };
+      const emptyMeta: PersistedDagMeta = {
+        commitCount: 0,
+        heads: [],
+        compactedAnchors: [],
+        initialized: true
+      };
       return emptyMeta;
     }
     const dagStatus = verifyDagGraph({
@@ -251,6 +319,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const hydrated: PersistedDagMeta = {
       commitCount: existing.size,
       heads: [...dagStatus.heads],
+      compactedAnchors: [],
       initialized: true
     };
     await storage.putProtocolObject(SCOPE_DAG_META, ledgerId, hydrated);
@@ -333,6 +402,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         const updatedMeta: PersistedDagMeta = {
           commitCount: dagMeta.commitCount + 1,
           heads: nextHeads,
+          compactedAnchors: [...(dagMeta.compactedAnchors ?? [])],
           initialized: true
         };
         await storage.putProtocolObject(SCOPE_DAG_META, ledgerId, updatedMeta);
@@ -401,11 +471,13 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     readonly expectedEpochRoots?: Readonly<Record<string, string>>;
   }): Promise<DagConsistencyResult> {
     const commits = await listDagCommits(input.ledgerId);
+    const dagMeta = await loadDagMeta(input.ledgerId);
     return verifyDagGraph({
       commits,
       topologyMode: policy.topologyMode,
       trustedHeadHashes: input.trustedHeadHashes,
-      expectedEpochRoots: input.expectedEpochRoots
+      expectedEpochRoots: input.expectedEpochRoots,
+      compactedAncestorHashes: dagMeta.compactedAnchors
     });
   }
 
@@ -430,39 +502,120 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         };
       }
 
-      const cp = input.proof.checkpoint;
-      await storage.putProtocolObject(SCOPE_SNAPSHOT, `${cp.ledgerId}:latest`, input.proof);
-      await storage.putProtocolObject(SCOPE_SNAPSHOT, `${cp.ledgerId}:${cp.transitionHash}`, input.proof);
+      // Anchor proof.nextLedgerHead against the live transparency log when consistency proofs are required.
+      if (policy.snapshotPolicy.requireConsistencyProof) {
+        const liveHead = await ledger.head();
+        const claimedNext = input.proof.nextLedgerHead;
+        let ledgerAnchored = false;
+        if (claimedNext && Number.isSafeInteger(claimedNext.size) && claimedNext.size >= 0) {
+          if (claimedNext.size === liveHead.size) {
+            ledgerAnchored = claimedNext.rootHash === liveHead.rootHash;
+          } else if (claimedNext.size === 0) {
+            ledgerAnchored = claimedNext.rootHash === emptyTreeHash();
+          } else if (claimedNext.size < liveHead.size) {
+            try {
+              const liveConsistency = await ledger.getConsistencyProof(claimedNext.size);
+              ledgerAnchored = verifyLedgerConsistencyProof({
+                oldHead: claimedNext,
+                newHead: liveHead,
+                proof: liveConsistency
+              });
+            } catch {
+              ledgerAnchored = false;
+            }
+          }
+        }
+        if (!ledgerAnchored) {
+          return {
+            ok: false,
+            prunedCommitHashes: [] as string[],
+            failures: [
+              createVerificationFailure({
+                layer: "snapshot",
+                code: "snapshot_ledger_head_mismatch",
+                message: `SnapshotProof.nextLedgerHead (size=${claimedNext?.size}) is not anchored in the live transparency log (size=${liveHead.size}).`
+              })
+            ]
+          };
+        }
+      }
 
+      const cp = input.proof.checkpoint;
       const prunedCommitHashes: string[] = [];
+      let nextDagMeta: PersistedDagMeta | null = null;
+
       if (policy.snapshotPolicy.pruneIntermediateDeltas && storage.deleteProtocolObject) {
+        const dagMeta = await loadDagMeta(cp.ledgerId);
         const commitsMap = await loadDagCommitsMap(cp.ledgerId);
+        const remainingMap = new Map(commitsMap);
         const protectedHeads = new Set(cp.parentHeadHashes);
+        const prunedSet = new Set<string>();
+
         for (const commit of commitsMap.values()) {
           if (
             commit.seq >= cp.fromSeq &&
             commit.seq <= cp.toSeq &&
             !protectedHeads.has(commit.commitHash)
           ) {
-            await storage.deleteProtocolObject(`${SCOPE_DAG_COMMIT}:${cp.ledgerId}`, commit.commitHash);
-            if (policy.topologyMode === "linear") {
-              await storage.deleteProtocolObject(SCOPE_DAG_CHILD, `${cp.ledgerId}:${commit.commitHash}`);
-            }
-            commitsMap.delete(commit.commitHash);
+            remainingMap.delete(commit.commitHash);
+            prunedSet.add(commit.commitHash);
             prunedCommitHashes.push(commit.commitHash);
           }
         }
-        prunedCommitHashes.sort();
+        prunedCommitHashes.sort(compareUtf16);
+
         if (prunedCommitHashes.length > 0) {
+          const priorAnchors = new Set(dagMeta.compactedAnchors ?? []);
+          const nextCompactedAnchors = new Set<string>();
+          for (const commit of remainingMap.values()) {
+            for (const pHash of commit.parentHashes) {
+              if (!remainingMap.has(pHash) && (prunedSet.has(pHash) || priorAnchors.has(pHash))) {
+                nextCompactedAnchors.add(pHash);
+              }
+            }
+          }
+
           const remainingStatus = verifyDagGraph({
-            commits: [...commitsMap.values()],
-            topologyMode: policy.topologyMode
+            commits: [...remainingMap.values()],
+            topologyMode: policy.topologyMode,
+            compactedAncestorHashes: nextCompactedAnchors
           });
-          await storage.putProtocolObject(SCOPE_DAG_META, cp.ledgerId, {
-            commitCount: commitsMap.size,
+          if (!remainingStatus.ok) {
+            return {
+              ok: false,
+              prunedCommitHashes: [] as string[],
+              failures: remainingStatus.findings.map((finding) =>
+                createVerificationFailure({
+                  layer: "dag",
+                  code: finding.code,
+                  message: finding.message,
+                  evidenceRef: finding.commitHash
+                })
+              )
+            };
+          }
+
+          nextDagMeta = {
+            commitCount: remainingMap.size,
             heads: [...remainingStatus.heads],
+            compactedAnchors: [...nextCompactedAnchors].sort(compareUtf16),
             initialized: true
-          });
+          };
+        }
+      }
+
+      await storage.putProtocolObject(SCOPE_SNAPSHOT, `${cp.ledgerId}:latest`, input.proof);
+      await storage.putProtocolObject(SCOPE_SNAPSHOT, `${cp.ledgerId}:${cp.transitionHash}`, input.proof);
+
+      if (prunedCommitHashes.length > 0 && storage.deleteProtocolObject) {
+        for (const commitHash of prunedCommitHashes) {
+          await storage.deleteProtocolObject(`${SCOPE_DAG_COMMIT}:${cp.ledgerId}`, commitHash);
+          if (policy.topologyMode === "linear") {
+            await storage.deleteProtocolObject(SCOPE_DAG_CHILD, `${cp.ledgerId}:${commitHash}`);
+          }
+        }
+        if (nextDagMeta) {
+          await storage.putProtocolObject(SCOPE_DAG_META, cp.ledgerId, nextDagMeta);
         }
       }
 
@@ -489,9 +642,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     }
   }
 
-  async function beginOperationIntent(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
-    assertStructuredFactMode("beginOperationIntent");
-    return runInLane(async () => {
+  async function beginOperationIntentInLane(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
       const workspaceId = safeText(input.workspaceId, "default");
       const operationId = safeText(input.operationId, createId("op", { workspaceId, at: nowIso() }));
       const idempotencyKey = safeText(input.idempotencyKey);
@@ -596,12 +747,14 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         });
       }
       return envelope;
-    });
   }
 
-  async function appendOperationOutcome(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
-    assertStructuredFactMode("appendOperationOutcome");
-    return runInLane(async () => {
+  async function beginOperationIntent(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
+    assertStructuredFactMode("beginOperationIntent");
+    return runInLane(() => beginOperationIntentInLane(input));
+  }
+
+  async function appendOperationOutcomeInLane(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
       const intentId = safeText(input.intentId);
       if (!intentId) {
         throw new PactiumLifecycleError("intent_missing", "appendOperationOutcome requires intentId.");
@@ -713,7 +866,11 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       await storage.putProtocolObject(SCOPE_CAUSALITY, envelope.envelopeId, { factId: outcomeId });
       await storage.putProtocolObject(SCOPE_CAUSALITY, outcomeId, { envelopeId: envelope.envelopeId });
       return envelope;
-    });
+  }
+
+  async function appendOperationOutcome(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
+    assertStructuredFactMode("appendOperationOutcome");
+    return runInLane(() => appendOperationOutcomeInLane(input));
   }
 
   async function recordOperationReceipt(
@@ -861,17 +1018,19 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     });
   }
 
+  async function recordOperationInLane(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
+    const intent = await beginOperationIntentInLane(input);
+    const outcome = await appendOperationOutcomeInLane({
+      ...input,
+      intentId: intent.factId,
+      appendCondition: undefined
+    });
+    return outcome;
+  }
+
   async function recordOperation(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
     assertStructuredFactMode("recordOperation");
-    return runInLane(async () => {
-      const intent = await beginOperationIntent(input);
-      const outcome = await appendOperationOutcome({
-        ...input,
-        intentId: intent.factId,
-        appendCondition: undefined
-      });
-      return outcome;
-    });
+    return runInLane(() => recordOperationInLane(input));
   }
 
   async function recordOperations(inputs: PactiumRecord[] = []) {
@@ -879,7 +1038,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     return runInLane(async () => {
       const envelopes: PactiumProofEnvelope[] = [];
       for (const item of inputs) {
-        envelopes.push(await recordOperation(item));
+        envelopes.push(await recordOperationInLane(item));
       }
       return {
         protocol: PACTIUM_PROTOCOL,
@@ -1080,34 +1239,49 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     },
 
     async compactStorage(opts: { dryRun?: boolean; reclaimPages?: number } = {}) {
-      await storage.initialize();
       const dryRun = opts.dryRun !== false;
-      const wsKeys = storage.listProtocolObjectKeys
-        ? await storage.listProtocolObjectKeys(SCOPE_WORKSPACE)
-        : [];
-      const retainedRoots: string[] = [];
-      for (const wsId of wsKeys) {
-        const ws = asRecord(await storage.getProtocolObject(SCOPE_WORKSPACE, wsId, null));
-        for (const field of ["orderRoot", "membershipRoot", "stateRoot"]) {
-          if (typeof ws[field] === "string" && ws[field]) retainedRoots.push(ws[field] as string);
+      const runCompaction = async () => {
+        await storage.initialize();
+        const wsKeys = storage.listProtocolObjectKeys
+          ? await storage.listProtocolObjectKeys(SCOPE_WORKSPACE)
+          : [];
+        const retainedRoots: string[] = [];
+        for (const wsId of wsKeys) {
+          const ws = asRecord(await storage.getProtocolObject(SCOPE_WORKSPACE, wsId, null));
+          for (const field of ["orderRoot", "membershipRoot", "stateRoot"]) {
+            if (typeof ws[field] === "string" && ws[field]) retainedRoots.push(ws[field] as string);
+          }
         }
-      }
-      const gc = storage.collectGarbage
-        ? await storage.collectGarbage({
-            roots: retainedRoots,
-            sweepKinds: wsKeys.flatMap((wsId) => [
-              `index-node:ws-order:${wsId}`,
-              `index-node:ws-member:${wsId}`,
-              `index-node:ws-state:${wsId}`
-            ]),
-            dryRun
-          })
-        : { dryRun, sweptCount: 0, reachableCount: retainedRoots.length };
-      const reclaimed =
-        !dryRun && opts.reclaimPages && storage.reclaimDatabasePages
-          ? await storage.reclaimDatabasePages({ pages: opts.reclaimPages })
-          : { reclaimed: 0, supported: false };
-      return { protocol: PACTIUM_PROTOCOL, dryRun, gc, reclaimed };
+        for (const rootCid of retainedRoots) {
+          if (!(await storage.hasBlock(rootCid))) {
+            throw new PactiumLifecycleError(
+              "gc_unresolved_root",
+              `Cannot run storage GC because retained workspace root block is missing: ${rootCid}`
+            );
+          }
+        }
+        const sweepKinds = wsKeys.flatMap((wsId) => [
+          `index-node:ws-order:${wsId}`,
+          `index-node:ws-member:${wsId}`,
+          `index-node:ws-state:${wsId}`
+        ]);
+        const gc =
+          sweepKinds.length === 0
+            ? { dryRun, reachableCount: retainedRoots.length, sweptCount: 0, sweptCids: [] as string[] }
+            : storage.collectGarbage
+              ? await storage.collectGarbage({
+                  roots: retainedRoots,
+                  sweepKinds,
+                  dryRun
+                })
+              : { dryRun, sweptCount: 0, reachableCount: retainedRoots.length };
+        const reclaimed =
+          !dryRun && opts.reclaimPages && storage.reclaimDatabasePages
+            ? await storage.reclaimDatabasePages({ pages: opts.reclaimPages })
+            : { reclaimed: 0, supported: false };
+        return { protocol: PACTIUM_PROTOCOL, dryRun, gc, reclaimed };
+      };
+      return dryRun ? runCompaction() : runInLane(runCompaction);
     },
 
     async resolveBlock(cid: string) {

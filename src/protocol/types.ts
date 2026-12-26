@@ -54,7 +54,7 @@ export interface QuorumPolicyConfig {
   /** For "roles" (or combined with "threshold"), every listed role must be covered by a valid signer. */
   readonly requiredRoles?: readonly string[];
   readonly eligibleSigners: readonly EligibleSigner[];
-  /** Upper bound on signatures accepted in one envelope (default 4, range 1..4). */
+  /** Upper bound on signatures accepted in one envelope (default 64, range 1..64). */
   readonly maxSignatures?: number;
   /** When true (default), every signature entry in the envelope must resolve to an eligible signer. */
   readonly requireAllEntriesPinned?: boolean;
@@ -296,6 +296,10 @@ export interface SnapshotTransitionCore extends SignedEnvelopeBase {
   readonly snapshotBytes: number;
   readonly parentHeadHashes: readonly string[];
   readonly transitionHash: string;
+  readonly prevLedgerSize?: number;
+  readonly prevLedgerRootHash?: string;
+  readonly nextLedgerSize?: number;
+  readonly nextLedgerRootHash?: string;
   readonly createdAt: string;
 }
 

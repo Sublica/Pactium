@@ -25,8 +25,8 @@ export const ML_DSA_87_PKCS8_SEED_DER_BYTES = 54 as const;
 
 export const ENVELOPE_VERSION_V1 = 1 as const;
 export const MIN_ENVELOPE_SIGNATURES = 1 as const;
-export const MAX_ENVELOPE_SIGNATURES = 4 as const;
-export const ENVELOPE_MAX_SERIALIZED_BYTES = 64 * 1024;
+export const MAX_ENVELOPE_SIGNATURES = 64 as const;
+export const ENVELOPE_MAX_SERIALIZED_BYTES = 1024 * 1024;
 
 export const PACTIUM_INDEX_ENGINE = "pactium.verifiable-index-engine" as const;
 export const PACTIUM_INDEX_SPLITTER = "pactium-cdc-boundary" as const;

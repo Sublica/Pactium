@@ -56,8 +56,12 @@ export function computeSnapshotTransitionHash(input: {
   readonly snapshotCid: string;
   readonly snapshotBytes: number;
   readonly parentHeadHashes: readonly string[];
+  readonly prevLedgerSize?: number;
+  readonly prevLedgerRootHash?: string;
+  readonly nextLedgerSize?: number;
+  readonly nextLedgerRootHash?: string;
 }): string {
-  return protocolHash("snapshot.transition", {
+  const payload: Record<string, unknown> = {
     deltaCount: input.deltaCount,
     deltaMerkleRoot: input.deltaMerkleRoot,
     epoch: input.epoch,
@@ -69,7 +73,19 @@ export function computeSnapshotTransitionHash(input: {
     snapshotBytes: input.snapshotBytes,
     snapshotCid: input.snapshotCid,
     toSeq: input.toSeq
-  });
+  };
+  if (
+    input.prevLedgerSize !== undefined ||
+    input.prevLedgerRootHash !== undefined ||
+    input.nextLedgerSize !== undefined ||
+    input.nextLedgerRootHash !== undefined
+  ) {
+    payload.prevLedgerSize = input.prevLedgerSize;
+    payload.prevLedgerRootHash = input.prevLedgerRootHash;
+    payload.nextLedgerSize = input.nextLedgerSize;
+    payload.nextLedgerRootHash = input.nextLedgerRootHash;
+  }
+  return protocolHash("snapshot.transition", payload);
 }
 
 /**
@@ -100,6 +116,11 @@ export function createSnapshotProof(input: {
   const deltaMerkleRoot = computeMerkleTreeRoot(deltaLeaves);
   const deltaCount = input.deltas.length;
 
+  const nextLedgerHead = {
+    size: input.ledgerLeafHashes.length,
+    rootHash: computeMerkleTreeRoot(input.ledgerLeafHashes)
+  };
+
   const transitionHash = computeSnapshotTransitionHash({
     ledgerId: input.ledgerId,
     epoch: input.epoch,
@@ -111,7 +132,11 @@ export function createSnapshotProof(input: {
     nextStateRoot: input.nextStateRoot,
     snapshotCid: input.snapshotCid,
     snapshotBytes: input.snapshotBytes,
-    parentHeadHashes: sortedHeads
+    parentHeadHashes: sortedHeads,
+    prevLedgerSize: input.prevLedgerHead.size,
+    prevLedgerRootHash: input.prevLedgerHead.rootHash,
+    nextLedgerSize: nextLedgerHead.size,
+    nextLedgerRootHash: nextLedgerHead.rootHash
   });
 
   const core: SnapshotTransitionCore = {
@@ -131,6 +156,10 @@ export function createSnapshotProof(input: {
     snapshotBytes: input.snapshotBytes,
     parentHeadHashes: Object.freeze(sortedHeads),
     transitionHash,
+    prevLedgerSize: input.prevLedgerHead.size,
+    prevLedgerRootHash: input.prevLedgerHead.rootHash,
+    nextLedgerSize: nextLedgerHead.size,
+    nextLedgerRootHash: nextLedgerHead.rootHash,
     createdAt: input.createdAt ?? nowIso()
   };
 
@@ -141,10 +170,6 @@ export function createSnapshotProof(input: {
     deterministic: input.deterministic
   });
 
-  const nextLedgerHead = {
-    size: input.ledgerLeafHashes.length,
-    rootHash: computeMerkleTreeRoot(input.ledgerLeafHashes)
-  };
   const ledgerConsistencyProof = createLedgerConsistencyProof({
     oldHead: input.prevLedgerHead,
     newLeafHashes: input.ledgerLeafHashes
@@ -190,6 +215,9 @@ export function verifySnapshotProof(
   policy: ProofPolicyConfig,
   options: {
     readonly expectedPrevStateRoot?: string;
+    readonly expectedPrevLedgerHead?: { readonly size: number; readonly rootHash: string };
+    readonly expectedNextLedgerHead?: { readonly size: number; readonly rootHash: string };
+    readonly requireSignedLedgerHeads?: boolean;
     readonly deltas?: readonly SnapshotDeltaEntry[];
     readonly now?: string;
     readonly verifyIndexProof?: (indexProof: Record<string, unknown>) => boolean;
@@ -264,6 +292,12 @@ export function verifySnapshotProof(
   }
 
   // 1. Recompute canonical transitionHash
+  const hasSignedLedgerHeads =
+    cp.prevLedgerSize !== undefined ||
+    cp.prevLedgerRootHash !== undefined ||
+    cp.nextLedgerSize !== undefined ||
+    cp.nextLedgerRootHash !== undefined;
+
   const recomputedTransitionHash = computeSnapshotTransitionHash({
     ledgerId: cp.ledgerId,
     epoch: cp.epoch,
@@ -275,7 +309,15 @@ export function verifySnapshotProof(
     nextStateRoot: cp.nextStateRoot,
     snapshotCid: cp.snapshotCid,
     snapshotBytes: cp.snapshotBytes,
-    parentHeadHashes: cp.parentHeadHashes
+    parentHeadHashes: cp.parentHeadHashes,
+    ...(hasSignedLedgerHeads
+      ? {
+          prevLedgerSize: cp.prevLedgerSize,
+          prevLedgerRootHash: cp.prevLedgerRootHash,
+          nextLedgerSize: cp.nextLedgerSize,
+          nextLedgerRootHash: cp.nextLedgerRootHash
+        }
+      : {})
   });
   if (cp.transitionHash !== recomputedTransitionHash) {
     failures.push(
@@ -285,6 +327,74 @@ export function verifySnapshotProof(
         message: "Snapshot checkpoint transitionHash does not match (prevStateRoot, deltaMerkleRoot, nextStateRoot)."
       })
     );
+  }
+
+  // 1b. Verify signed ledger head commitments when present or required
+  if (hasSignedLedgerHeads) {
+    const validAnchor =
+      Number.isSafeInteger(cp.prevLedgerSize) &&
+      cp.prevLedgerSize! >= 0 &&
+      typeof cp.prevLedgerRootHash === "string" &&
+      isSha256PrefixedHex(cp.prevLedgerRootHash) &&
+      Number.isSafeInteger(cp.nextLedgerSize) &&
+      cp.nextLedgerSize! >= cp.prevLedgerSize! &&
+      typeof cp.nextLedgerRootHash === "string" &&
+      isSha256PrefixedHex(cp.nextLedgerRootHash) &&
+      proof.prevLedgerHead &&
+      proof.nextLedgerHead &&
+      cp.prevLedgerSize === proof.prevLedgerHead.size &&
+      cp.prevLedgerRootHash === proof.prevLedgerHead.rootHash &&
+      cp.nextLedgerSize === proof.nextLedgerHead.size &&
+      cp.nextLedgerRootHash === proof.nextLedgerHead.rootHash;
+    if (!validAnchor) {
+      failures.push(
+        createVerificationFailure({
+          layer: "snapshot",
+          code: "snapshot_ledger_head_anchor_mismatch",
+          message: "Signed checkpoint ledger head commitments do not match SnapshotProof prevLedgerHead/nextLedgerHead."
+        })
+      );
+    }
+  } else if (options.requireSignedLedgerHeads) {
+    failures.push(
+      createVerificationFailure({
+        layer: "snapshot",
+        code: "snapshot_ledger_head_anchor_missing",
+        message: "Snapshot checkpoint is missing signed prevLedgerHead/nextLedgerHead commitments."
+      })
+    );
+  }
+
+  if (options.expectedPrevLedgerHead) {
+    if (
+      !proof.prevLedgerHead ||
+      proof.prevLedgerHead.size !== options.expectedPrevLedgerHead.size ||
+      proof.prevLedgerHead.rootHash !== options.expectedPrevLedgerHead.rootHash
+    ) {
+      failures.push(
+        createVerificationFailure({
+          layer: "snapshot",
+          code: "snapshot_ledger_head_mismatch",
+          message: "SnapshotProof.prevLedgerHead does not match expectedPrevLedgerHead."
+        })
+      );
+    }
+  }
+
+  if (options.expectedNextLedgerHead) {
+    if (
+      !proof.nextLedgerHead ||
+      proof.nextLedgerHead.size !== options.expectedNextLedgerHead.size ||
+      proof.nextLedgerHead.rootHash !== options.expectedNextLedgerHead.rootHash
+    ) {
+      failures.push(
+        createVerificationFailure({
+          layer: "snapshot",
+          code: "snapshot_ledger_head_mismatch",
+          message: "SnapshotProof.nextLedgerHead does not match expectedNextLedgerHead."
+        })
+      );
+    }
   }
 
   // 2. Check expectedPrevStateRoot anchor
@@ -403,6 +513,10 @@ export function verifySnapshotProof(
         "snapshotBytes",
         "parentHeadHashes",
         "transitionHash",
+        "prevLedgerSize",
+        "prevLedgerRootHash",
+        "nextLedgerSize",
+        "nextLedgerRootHash",
         "createdAt"
       ],
       at: options.now ?? cp.createdAt

@@ -453,10 +453,15 @@ export function verifyDagConsistency(input: {
   readonly topologyMode: TopologyMode;
   readonly trustedHeadHashes?: readonly string[];
   readonly expectedEpochRoots?: Readonly<Record<string, string>>;
+  readonly compactedAncestorHashes?: ReadonlySet<string> | readonly string[];
 }): DagConsistencyResult {
   const findings: DagEquivocationFinding[] = [];
   const byHash = new Map<string, BlindCommit>();
   const childrenOf = new Map<string, string[]>();
+  const compactedAncestors =
+    input.compactedAncestorHashes instanceof Set
+      ? input.compactedAncestorHashes
+      : new Set(input.compactedAncestorHashes ?? []);
 
   for (const commit of input.commits) {
     if (!Array.isArray(commit.parentHashes) || !isSortedUniqueHashes(commit.parentHashes)) {
@@ -515,6 +520,9 @@ export function verifyDagConsistency(input: {
       for (const pHash of commit.parentHashes) {
         const parent = byHash.get(pHash);
         if (!parent) {
+          if (compactedAncestors.has(pHash)) {
+            continue;
+          }
           findings.push({
             code: "dag_missing_parent",
             message: `Parent ${pHash} referenced by ${commit.commitHash} is missing.`,

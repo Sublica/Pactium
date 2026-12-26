@@ -390,8 +390,12 @@ export function createD1StoragePort(
           if (!reachable.has(ref)) queue.push(ref);
         }
       }
-      const sweepKinds = opts.sweepKinds && opts.sweepKinds.length > 0 ? new Set(opts.sweepKinds) : null;
+      const hasExplicitSweepKinds = Array.isArray(opts.sweepKinds);
+      const sweepKinds = hasExplicitSweepKinds ? new Set(opts.sweepKinds) : null;
       const dryRun = opts.dryRun !== false;
+      if (hasExplicitSweepKinds && sweepKinds!.size === 0) {
+        return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
+      }
       const all = await db
         .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
         .all<{ cid: string; kind: string; created_at: string }>();

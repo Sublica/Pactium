@@ -135,7 +135,7 @@ export function encodeEnvelopeSigningInput(
 }
 
 /**
- * Signs an envelope core with 1..4 ML-DSA-87 signers, producing a canonical `SignedEnvelope`.
+ * Signs an envelope core with 1..64 ML-DSA-87 signers, producing a canonical `SignedEnvelope`.
  */
 export function signEnvelope<TCore extends object>(input: {
   readonly domain: string;

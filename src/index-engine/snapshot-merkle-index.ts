@@ -133,36 +133,192 @@ function normalizeEntries(rawEntries: readonly PactiumRecord[]): IndexLeafEntry[
   return [...dedup.values()].sort((a, b) => compareKey(a.key, b.key));
 }
 
-function verifyProllyPath(
+interface VerifiedProllyStep {
+  readonly level: number;
+  readonly nodeHash: string;
+  readonly childIndex: number;
+  readonly children: readonly {
+    readonly startKey: string;
+    readonly endKey: string;
+    readonly count: number;
+    readonly nodeHash: string;
+  }[];
+}
+
+interface VerifiedProllyPath {
+  readonly height: number;
+  readonly leafEntries: readonly IndexLeafEntry[];
+  readonly leafStartKey: string;
+  readonly leafEndKey: string;
+  readonly leafHash: string;
+  readonly steps: readonly VerifiedProllyStep[];
+}
+
+function verifyAndParseProllyPath(
   pathNodes: readonly PactiumRecord[],
   expectedRootHash: string,
   domain: string
-): boolean {
-  if (pathNodes.length === 0) return false;
+): VerifiedProllyPath | null {
+  if (!Array.isArray(pathNodes) || pathNodes.length === 0) return null;
+
   let prevHash = "";
+  let prevStartKey = "";
+  let prevEndKey = "";
+  let prevCount = 0;
+  let leafEntries: IndexLeafEntry[] = [];
+  let leafStartKey = "";
+  let leafEndKey = "";
+  let leafHash = "";
+  const steps: VerifiedProllyStep[] = [];
+
   for (let i = 0; i < pathNodes.length; i += 1) {
-    const node = pathNodes[i]!;
+    const node = pathNodes[i];
+    if (!node || typeof node !== "object") return null;
     const level = Number(node.level);
+    if (!Number.isSafeInteger(level) || level !== i) return null;
+
     if (i === 0) {
-      if (level !== 0) return false;
-      const entries = asArray<IndexLeafEntry>(node.entries);
-      const computed = computeLeafNodeHash(domain, entries);
-      if (computed !== node.nodeHash) return false;
+      const rawEntries = asArray<IndexLeafEntry>(node.entries);
+      if (rawEntries.length === 0 && pathNodes.length > 1) return null;
+      const parsedEntries: IndexLeafEntry[] = [];
+      for (let j = 0; j < rawEntries.length; j += 1) {
+        const entry = rawEntries[j];
+        if (
+          !entry ||
+          typeof entry.key !== "string" ||
+          entry.key.length === 0 ||
+          typeof entry.valueRef !== "string" ||
+          typeof entry.valueHash !== "string"
+        ) {
+          return null;
+        }
+        if (j > 0 && compareKey(parsedEntries[j - 1]!.key, entry.key) >= 0) {
+          return null;
+        }
+        parsedEntries.push({
+          key: entry.key,
+          valueRef: entry.valueRef,
+          valueHash: entry.valueHash
+        });
+      }
+      const computed = computeLeafNodeHash(domain, parsedEntries);
+      if (computed !== node.nodeHash) return null;
+      leafEntries = parsedEntries;
+      leafStartKey = parsedEntries.length > 0 ? parsedEntries[0]!.key : "";
+      leafEndKey = parsedEntries.length > 0 ? parsedEntries[parsedEntries.length - 1]!.key : "";
+      leafHash = computed;
       prevHash = computed;
+      prevStartKey = leafStartKey;
+      prevEndKey = leafEndKey;
+      prevCount = parsedEntries.length;
     } else {
-      const children = asArray<{
+      const rawChildren = asArray<{
         startKey: string;
         endKey: string;
         count: number;
         nodeHash: string;
       }>(node.children);
-      if (!children.some((c) => c.nodeHash === prevHash)) return false;
-      const computed = computeInternalNodeHash(domain, level, children);
-      if (computed !== node.nodeHash) return false;
+      if (rawChildren.length === 0) return null;
+      const parsedChildren: {
+        startKey: string;
+        endKey: string;
+        count: number;
+        nodeHash: string;
+      }[] = [];
+      let childIndex = -1;
+      let totalCount = 0;
+      for (let j = 0; j < rawChildren.length; j += 1) {
+        const c = rawChildren[j];
+        if (
+          !c ||
+          typeof c.startKey !== "string" ||
+          c.startKey.length === 0 ||
+          typeof c.endKey !== "string" ||
+          c.endKey.length === 0 ||
+          compareKey(c.startKey, c.endKey) > 0 ||
+          !Number.isSafeInteger(c.count) ||
+          c.count <= 0 ||
+          typeof c.nodeHash !== "string" ||
+          c.nodeHash.length === 0
+        ) {
+          return null;
+        }
+        if (j > 0 && compareKey(parsedChildren[j - 1]!.endKey, c.startKey) >= 0) {
+          return null;
+        }
+        parsedChildren.push({
+          startKey: c.startKey,
+          endKey: c.endKey,
+          count: c.count,
+          nodeHash: c.nodeHash
+        });
+        totalCount += c.count;
+        if (
+          c.nodeHash === prevHash &&
+          c.startKey === prevStartKey &&
+          c.endKey === prevEndKey &&
+          c.count === prevCount
+        ) {
+          if (childIndex !== -1) return null;
+          childIndex = j;
+        }
+      }
+      if (childIndex < 0) return null;
+      const computed = computeInternalNodeHash(domain, level, parsedChildren);
+      if (computed !== node.nodeHash) return null;
+      steps.push({
+        level,
+        nodeHash: computed,
+        childIndex,
+        children: parsedChildren
+      });
       prevHash = computed;
+      prevStartKey = parsedChildren[0]!.startKey;
+      prevEndKey = parsedChildren[parsedChildren.length - 1]!.endKey;
+      prevCount = totalCount;
     }
   }
-  return prevHash === expectedRootHash;
+
+  if (prevHash !== expectedRootHash) return null;
+  return {
+    height: pathNodes.length,
+    leafEntries,
+    leafStartKey,
+    leafEndKey,
+    leafHash,
+    steps
+  };
+}
+
+function isLeftmostLeaf(path: VerifiedProllyPath): boolean {
+  return path.steps.every((step) => step.childIndex === 0);
+}
+
+function isRightmostLeaf(path: VerifiedProllyPath): boolean {
+  return path.steps.every((step) => step.childIndex === step.children.length - 1);
+}
+
+function areAdjacentLeaves(left: VerifiedProllyPath, right: VerifiedProllyPath): boolean {
+  if (left.height !== right.height || left.height < 2) return false;
+  let lca = -1;
+  for (let i = left.steps.length - 1; i >= 0; i -= 1) {
+    const ls = left.steps[i]!;
+    const rs = right.steps[i]!;
+    if (ls.nodeHash !== rs.nodeHash) return false;
+    if (ls.childIndex !== rs.childIndex) {
+      if (rs.childIndex !== ls.childIndex + 1) return false;
+      lca = i;
+      break;
+    }
+  }
+  if (lca < 0) return false;
+  for (let i = 0; i < lca; i += 1) {
+    const ls = left.steps[i]!;
+    const rs = right.steps[i]!;
+    if (ls.childIndex !== ls.children.length - 1) return false;
+    if (rs.childIndex !== 0) return false;
+  }
+  return compareKey(left.leafEndKey, right.leafStartKey) < 0;
 }
 
 /**
@@ -182,36 +338,80 @@ export function verifyIndexProof(
 
   if (proofType === PACTIUM_PROOF_TYPES.indexMembership) {
     const key = safeText(proof.key);
+    if (!key) return false;
     const entry = asRecord(proof.entry);
     const pathNodes = asArray<PactiumRecord>(proof.path);
-    if (!verifyProllyPath(pathNodes, rootHash, domain)) return false;
-    const leaf = pathNodes[0]!;
-    const entries = asArray<IndexLeafEntry>(leaf.entries);
-    return entries.some(
+    const verified = verifyAndParseProllyPath(pathNodes, rootHash, domain);
+    if (!verified || verified.leafEntries.length === 0) return false;
+    if (compareKey(verified.leafStartKey, key) > 0 || compareKey(key, verified.leafEndKey) > 0) {
+      return false;
+    }
+    return verified.leafEntries.some(
       (e) => e.key === key && e.valueRef === entry.valueRef && e.valueHash === entry.valueHash
     );
   }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexNonMembership) {
     const key = safeText(proof.key);
+    if (!key) return false;
     if (proof.empty === true) {
-      return rootHash === computeLeafNodeHash(domain, []);
+      return (
+        rootHash === computeLeafNodeHash(domain, []) &&
+        safeText(proof.leftKey) === "" &&
+        safeText(proof.rightKey) === ""
+      );
     }
     const boundaryPaths = asArray<PactiumRecord[]>(proof.boundaryPaths);
-    if (boundaryPaths.length === 0) return false;
-    const allBoundaryKeys: string[] = [];
+    if (boundaryPaths.length !== 1 && boundaryPaths.length !== 2) return false;
+
+    const verifiedPaths: VerifiedProllyPath[] = [];
     for (const p of boundaryPaths) {
-      if (!verifyProllyPath(p, rootHash, domain)) return false;
-      const entries = asArray<IndexLeafEntry>(p[0]!.entries);
-      if (entries.some((e) => e.key === key)) return false;
-      for (const e of entries) allBoundaryKeys.push(e.key);
+      const vp = verifyAndParseProllyPath(p, rootHash, domain);
+      if (!vp || vp.leafEntries.length === 0) return false;
+      if (vp.leafEntries.some((e) => e.key === key)) return false;
+      verifiedPaths.push(vp);
     }
-    // Check that either key < min, key > max, or adjacent neighbors bracket key
-    const leafMin = safeText(proof.leftKey);
-    const leafMax = safeText(proof.rightKey);
-    if (leafMin && compareKey(leafMin, key) >= 0) return false;
-    if (leafMax && compareKey(key, leafMax) >= 0) return false;
-    return !allBoundaryKeys.includes(key);
+
+    let derivedLeftKey = "";
+    let derivedRightKey = "";
+    if (verifiedPaths.length === 1) {
+      const vp = verifiedPaths[0]!;
+      if (compareKey(key, vp.leafStartKey) < 0) {
+        if (!isLeftmostLeaf(vp)) return false;
+        derivedLeftKey = "";
+        derivedRightKey = vp.leafStartKey;
+      } else if (compareKey(vp.leafEndKey, key) < 0) {
+        if (!isRightmostLeaf(vp)) return false;
+        derivedLeftKey = vp.leafEndKey;
+        derivedRightKey = "";
+      } else {
+        let bracketed = false;
+        for (let i = 0; i < vp.leafEntries.length - 1; i += 1) {
+          const leftEntry = vp.leafEntries[i]!;
+          const rightEntry = vp.leafEntries[i + 1]!;
+          if (compareKey(leftEntry.key, key) < 0 && compareKey(key, rightEntry.key) < 0) {
+            derivedLeftKey = leftEntry.key;
+            derivedRightKey = rightEntry.key;
+            bracketed = true;
+            break;
+          }
+        }
+        if (!bracketed) return false;
+      }
+    } else {
+      const leftPath = verifiedPaths[0]!;
+      const rightPath = verifiedPaths[1]!;
+      if (!areAdjacentLeaves(leftPath, rightPath)) return false;
+      if (compareKey(leftPath.leafEndKey, key) >= 0 || compareKey(key, rightPath.leafStartKey) >= 0) {
+        return false;
+      }
+      derivedLeftKey = leftPath.leafEndKey;
+      derivedRightKey = rightPath.leafStartKey;
+    }
+
+    if (proof.leftKey !== undefined && safeText(proof.leftKey) !== derivedLeftKey) return false;
+    if (proof.rightKey !== undefined && safeText(proof.rightKey) !== derivedRightKey) return false;
+    return true;
   }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexMembershipMultiproof) {
@@ -223,8 +423,77 @@ export function verifyIndexProof(
 
   if (proofType === PACTIUM_PROOF_TYPES.indexRange) {
     const paths = asArray<PactiumRecord[]>(proof.paths);
-    if (proof.empty === true) return rootHash === computeLeafNodeHash(domain, []);
-    return paths.length > 0 && paths.every((p) => verifyProllyPath(p, rootHash, domain));
+    const rawItems = asArray<PactiumRecord>(proof.items);
+    const min = safeText(proof.min ?? proof.startKey);
+    const max = safeText(proof.max ?? proof.endKey);
+    const after = safeText(proof.after);
+    const hasLimit = proof.limit !== undefined && proof.limit !== null;
+    const limit = hasLimit ? Number(proof.limit) : undefined;
+    if (hasLimit && (!Number.isSafeInteger(limit) || limit! < 0)) return false;
+
+    if (proof.empty === true) {
+      return rootHash === computeLeafNodeHash(domain, []) && rawItems.length === 0 && paths.length === 0;
+    }
+    if (paths.length === 0) return false;
+
+    const verifiedPaths: VerifiedProllyPath[] = [];
+    for (const p of paths) {
+      const vp = verifyAndParseProllyPath(p, rootHash, domain);
+      if (!vp || vp.leafEntries.length === 0) return false;
+      verifiedPaths.push(vp);
+    }
+
+    if (
+      (hasLimit && limit === 0) ||
+      (min !== "" && max !== "" && compareKey(min, max) > 0) ||
+      (after !== "" && max !== "" && compareKey(after, max) >= 0)
+    ) {
+      return rawItems.length === 0;
+    }
+
+    for (let i = 0; i < verifiedPaths.length - 1; i += 1) {
+      if (!areAdjacentLeaves(verifiedPaths[i]!, verifiedPaths[i + 1]!)) return false;
+    }
+
+    const firstPath = verifiedPaths[0]!;
+    const lastPath = verifiedPaths[verifiedPaths.length - 1]!;
+
+    const leftBoundaryProven =
+      isLeftmostLeaf(firstPath) ||
+      (min !== "" && compareKey(firstPath.leafStartKey, min) <= 0) ||
+      (after !== "" && compareKey(firstPath.leafStartKey, after) <= 0);
+    if (!leftBoundaryProven) return false;
+
+    const filtered: IndexLeafEntry[] = [];
+    for (const vp of verifiedPaths) {
+      for (const e of vp.leafEntries) {
+        if (min && compareKey(e.key, min) < 0) continue;
+        if (max && compareKey(e.key, max) > 0) continue;
+        if (after && compareKey(e.key, after) <= 0) continue;
+        filtered.push(e);
+      }
+    }
+    const expectedItems = hasLimit ? filtered.slice(0, limit!) : filtered;
+
+    const rightBoundaryProven =
+      (hasLimit && expectedItems.length === limit!) ||
+      isRightmostLeaf(lastPath) ||
+      (max !== "" && compareKey(max, lastPath.leafEndKey) <= 0);
+    if (!rightBoundaryProven) return false;
+
+    if (rawItems.length !== expectedItems.length) return false;
+    for (let i = 0; i < expectedItems.length; i += 1) {
+      const actual = asRecord(rawItems[i]);
+      const expected = expectedItems[i]!;
+      if (
+        actual.key !== expected.key ||
+        actual.valueRef !== expected.valueRef ||
+        actual.valueHash !== expected.valueHash
+      ) {
+        return false;
+      }
+    }
+    return true;
   }
 
   return false;
@@ -409,6 +678,34 @@ export function createVerifiableIndexEngine(options: {
     }
     // Reverse so leaf is at index 0 and root is at the end
     return { domain, rootHash, path: chain.reverse() };
+  }
+
+  async function collectAdjacentLeafPath(
+    currentPath: readonly PactiumRecord[],
+    direction: -1 | 1
+  ): Promise<PactiumRecord[] | null> {
+    if (currentPath.length <= 1) return null;
+    for (let i = 1; i < currentPath.length; i += 1) {
+      const parent = currentPath[i]!;
+      const child = currentPath[i - 1]!;
+      const children = asArray<ProllyChildRef>(parent.children);
+      const idx = children.findIndex((c) => c.nodeHash === child.nodeHash);
+      if (idx < 0) return null;
+      const nextIdx = idx + direction;
+      if (nextIdx >= 0 && nextIdx < children.length) {
+        const lowerChain: PactiumRecord[] = [];
+        let node = await readNode(children[nextIdx]!.cid);
+        while (true) {
+          lowerChain.push(node);
+          if (Number(node.level) === 0) break;
+          const nextChildren = asArray<ProllyChildRef>(node.children);
+          const pick = direction === -1 ? nextChildren[nextChildren.length - 1]! : nextChildren[0]!;
+          node = await readNode(pick.cid);
+        }
+        return [...lowerChain.reverse(), ...currentPath.slice(i)];
+      }
+    }
+    return null;
   }
 
   async function readNodeTyped(cid: string): Promise<ProllyNode> {
@@ -841,7 +1138,7 @@ export function createVerifiableIndexEngine(options: {
     for (const m of mutations) {
       const key = safeText(m.key);
       if (!key) continue;
-      if (m.op === "delete" || m.deleted === true) {
+      if (m.op === "delete" || m.action === "delete" || m.deleted === true) {
         dedup.set(key, { op: "delete", key });
       } else {
         const valueRef = safeText(m.valueRef);
@@ -949,6 +1246,77 @@ export function createVerifiableIndexEngine(options: {
         boundaryPaths: []
       };
     }
+    const firstKey = entries[0]!.key;
+    const lastKey = entries[entries.length - 1]!.key;
+
+    if (compareKey(key, firstKey) < 0) {
+      const prevPath = await collectAdjacentLeafPath(path, -1);
+      if (prevPath) {
+        const prevEntries = asArray<IndexLeafEntry>(prevPath[0]!.entries);
+        const leftKey = prevEntries[prevEntries.length - 1]!.key;
+        return {
+          protocol: PACTIUM_PROTOCOL,
+          engine: PACTIUM_INDEX_ENGINE,
+          proofType: PACTIUM_PROOF_TYPES.indexNonMembership,
+          domain,
+          root: rootCid,
+          rootHash,
+          key,
+          empty: false,
+          leftKey,
+          rightKey: firstKey,
+          boundaryPaths: [prevPath, path]
+        };
+      }
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        engine: PACTIUM_INDEX_ENGINE,
+        proofType: PACTIUM_PROOF_TYPES.indexNonMembership,
+        domain,
+        root: rootCid,
+        rootHash,
+        key,
+        empty: false,
+        leftKey: "",
+        rightKey: firstKey,
+        boundaryPaths: [path]
+      };
+    }
+
+    if (compareKey(lastKey, key) < 0) {
+      const nextPath = await collectAdjacentLeafPath(path, 1);
+      if (nextPath) {
+        const nextEntries = asArray<IndexLeafEntry>(nextPath[0]!.entries);
+        const rightKey = nextEntries[0]!.key;
+        return {
+          protocol: PACTIUM_PROTOCOL,
+          engine: PACTIUM_INDEX_ENGINE,
+          proofType: PACTIUM_PROOF_TYPES.indexNonMembership,
+          domain,
+          root: rootCid,
+          rootHash,
+          key,
+          empty: false,
+          leftKey: lastKey,
+          rightKey,
+          boundaryPaths: [path, nextPath]
+        };
+      }
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        engine: PACTIUM_INDEX_ENGINE,
+        proofType: PACTIUM_PROOF_TYPES.indexNonMembership,
+        domain,
+        root: rootCid,
+        rootHash,
+        key,
+        empty: false,
+        leftKey: lastKey,
+        rightKey: "",
+        boundaryPaths: [path]
+      };
+    }
+
     let leftKey = "";
     let rightKey = "";
     for (const e of entries) {
@@ -1021,8 +1389,19 @@ export function createVerifiableIndexEngine(options: {
     const rootNode = await readNode(rootCid);
     const domain = safeText(rootNode.domain, defaultDomain);
     const rootHash = safeText(rootNode.nodeHash);
-    const items = await scan(rootCid, opts);
-    if (items.length === 0) {
+    const min = safeText(opts.min);
+    const max = safeText(opts.max);
+    const after = safeText(opts.after);
+    const hasLimit = opts.limit !== undefined;
+    const limit = hasLimit ? Math.max(0, Number(opts.limit)) : undefined;
+    const boundsFields = {
+      min,
+      max,
+      after,
+      ...(hasLimit ? { limit } : {})
+    };
+
+    if (Number(rootNode.count) === 0) {
       return {
         protocol: PACTIUM_PROTOCOL,
         engine: PACTIUM_INDEX_ENGINE,
@@ -1030,21 +1409,64 @@ export function createVerifiableIndexEngine(options: {
         domain,
         root: rootCid,
         rootHash,
-        empty: Number(rootNode.count) === 0,
+        ...boundsFields,
+        empty: true,
         items: [],
-        paths: Number(rootNode.count) === 0 ? [] : [(await collectPathToKey(rootCid, safeText(opts.min))).path]
+        paths: []
       };
     }
-    const seenLeaves = new Set<string>();
-    const paths: PactiumRecord[][] = [];
-    for (const item of items) {
-      const { path } = await collectPathToKey(rootCid, String(item.key));
-      const leafCid = String(path[0]!.cid);
-      if (!seenLeaves.has(leafCid)) {
-        seenLeaves.add(leafCid);
-        paths.push(path);
-      }
+
+    const items = await scan(rootCid, opts);
+    if (
+      (hasLimit && limit === 0) ||
+      (min !== "" && max !== "" && compareKey(min, max) > 0) ||
+      (after !== "" && max !== "" && compareKey(after, max) >= 0)
+    ) {
+      const anchor = (await collectPathToKey(rootCid, min || after)).path;
+      return {
+        protocol: PACTIUM_PROTOCOL,
+        engine: PACTIUM_INDEX_ENGINE,
+        proofType: PACTIUM_PROOF_TYPES.indexRange,
+        domain,
+        root: rootCid,
+        rootHash,
+        ...boundsFields,
+        empty: false,
+        items: [],
+        paths: [anchor]
+      };
     }
+
+    const lower = after && (!min || compareKey(after, min) >= 0) ? after : min;
+    let currentPath: PactiumRecord[] | null = (await collectPathToKey(rootCid, lower)).path;
+    const firstLeafEntries = asArray<IndexLeafEntry>(currentPath[0]!.entries);
+    const firstLeafStartKey = firstLeafEntries[0]!.key;
+    const leftCoveredByStart =
+      (min !== "" && compareKey(firstLeafStartKey, min) <= 0) ||
+      (after !== "" && compareKey(firstLeafStartKey, after) <= 0);
+    if (!leftCoveredByStart) {
+      const prevPath = await collectAdjacentLeafPath(currentPath, -1);
+      if (prevPath) currentPath = prevPath;
+    }
+
+    const paths: PactiumRecord[][] = [];
+    let matchedCount = 0;
+    while (currentPath) {
+      paths.push(currentPath);
+      const leafEntries = asArray<IndexLeafEntry>(currentPath[0]!.entries);
+      for (const e of leafEntries) {
+        if (min && compareKey(e.key, min) < 0) continue;
+        if (max && compareKey(e.key, max) > 0) continue;
+        if (after && compareKey(e.key, after) <= 0) continue;
+        matchedCount += 1;
+      }
+      const leafEndKey = leafEntries[leafEntries.length - 1]!.key;
+      if ((hasLimit && matchedCount >= limit!) || (max !== "" && compareKey(max, leafEndKey) <= 0)) {
+        break;
+      }
+      currentPath = await collectAdjacentLeafPath(currentPath, 1);
+    }
+
     return {
       protocol: PACTIUM_PROTOCOL,
       engine: PACTIUM_INDEX_ENGINE,
@@ -1052,6 +1474,7 @@ export function createVerifiableIndexEngine(options: {
       domain,
       root: rootCid,
       rootHash,
+      ...boundsFields,
       empty: false,
       items,
       paths
