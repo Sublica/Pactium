@@ -777,3 +777,83 @@ test("R3 P0-06 (2): D1Storage destructive GC and PactiumCore.compactStorage neve
   }
 });
 
+test("R4 P0-06: D1Storage nested withWriteLock -> collectGarbage never self-deadlocks without AsyncLocalStorage", async () => {
+  const prevAls = globalThis.AsyncLocalStorage;
+  const prevGetBuiltin = process.getBuiltinModule;
+  const d1Db = new DatabaseSync(":memory:");
+  try {
+    // Simulate Cloudflare workerd without nodejs_compat (no AsyncLocalStorage).
+    globalThis.AsyncLocalStorage = undefined;
+    process.getBuiltinModule = undefined;
+
+    const makeStmt = (query, bindings = []) => ({
+      bind(...values) {
+        return makeStmt(query, values);
+      },
+      async first(col) {
+        const row = d1Db.prepare(query).get(...bindings);
+        return !row ? null : col ? row[col] : row;
+      },
+      async all() {
+        return { results: d1Db.prepare(query).all(...bindings) };
+      },
+      async run() {
+        d1Db.prepare(query).run(...bindings);
+        return { success: true, meta: {} };
+      }
+    });
+    const d1 = {
+      prepare: (q) => makeStmt(q),
+      async batch(stmts) {
+        return Promise.all(stmts.map((s) => s.run()));
+      }
+    };
+    const storage = createD1StoragePort(d1);
+    const orphan1 = await storage.putBlock({ orphan: "no-als-1" }, { kind: "scratch-a" });
+
+    // 1. Direct synchronous nested call (exact Astra R4 repro).
+    const directGc = await storage.withWriteLock(() =>
+      storage.collectGarbage({ roots: [], dryRun: false, allowUnrestrictedSweep: true })
+    );
+    assert.equal(directGc.dryRun, false);
+    assert.ok(directGc.sweptCids.includes(orphan1.cid));
+    assert.equal(await storage.hasBlock(orphan1.cid), false);
+
+    // 2. Async nested call using explicit lock-scoped storage handle across await.
+    const orphan2 = await storage.putBlock({ orphan: "no-als-2" }, { kind: "scratch-b" });
+    const scopedGc = await storage.withWriteLock(async (tx) => {
+      await new Promise((r) => setTimeout(r, 5));
+      return tx.collectGarbage({
+        roots: [],
+        dryRun: false,
+        allowUnrestrictedSweep: true
+      });
+    });
+    assert.equal(scopedGc.dryRun, false);
+    assert.ok(scopedGc.sweptCids.includes(orphan2.cid));
+    assert.equal(await storage.hasBlock(orphan2.cid), false);
+
+    // 3. Unrelated concurrent collectGarbage still serializes behind an active lock.
+    const events = [];
+    const firstLock = storage.withWriteLock(async () => {
+      events.push("lock-enter");
+      await new Promise((r) => setTimeout(r, 20));
+      events.push("lock-exit");
+    });
+    await new Promise((r) => setTimeout(r, 2));
+    const concurrentGc = storage
+      .collectGarbage({ roots: [], dryRun: false, allowUnrestrictedSweep: true })
+      .then(() => {
+        events.push("concurrent-gc-done");
+      });
+    await Promise.all([firstLock, concurrentGc]);
+    assert.deepEqual(events, ["lock-enter", "lock-exit", "concurrent-gc-done"]);
+
+    await storage.close();
+  } finally {
+    globalThis.AsyncLocalStorage = prevAls;
+    process.getBuiltinModule = prevGetBuiltin;
+    d1Db.close();
+  }
+});
+

@@ -452,7 +452,7 @@ export interface PactiumStoragePort {
   reclaimDatabasePages?(options?: { pages?: number }): Promise<PactiumRecord>;
   clearCache?(): void;
   withWriteLock?<T>(
-    task: () => T | Promise<T>,
+    task: (scopedStorage?: PactiumStoragePort) => T | Promise<T>,
     options?: { name?: string; timeoutMs?: number; retryMs?: number; staleMs?: number }
   ): Promise<T>;
   pruneBlocks?(predicate?: (record: PactiumRecord) => boolean): number;

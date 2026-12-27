@@ -27,6 +27,10 @@ export interface D1BatchOperation {
 export interface D1StoragePort extends PactiumStoragePort {
   /** Executes a batch of block/object mutations in a single atomic Cloudflare D1 `batch()` round-trip. */
   commitBatch(operations: readonly D1BatchOperation[]): Promise<{ readonly applied: number }>;
+  withWriteLock<T>(
+    task: (scopedStorage?: D1StoragePort) => T | Promise<T>,
+    options?: { name?: string; timeoutMs?: number; retryMs?: number; staleMs?: number }
+  ): Promise<T>;
 }
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/u;
@@ -78,12 +82,75 @@ export function createD1StoragePort(
   let lockTail: Promise<void> = Promise.resolve();
   const lockToken = Symbol("pactium-d1-write-lock");
   const lockContext = createAsyncLockContextStore<{ readonly token: symbol }>();
+  // Tracks the active lock owner during the synchronous turn of `task(scoped)`
+  // and live owner tokens for explicit lock-scoped handles so nested
+  // `withWriteLock` / `collectGarbage` never self-deadlocks even when
+  // `AsyncLocalStorage` is unavailable (e.g. `workerd` without `nodejs_compat`).
+  let activeLockOwner: symbol | null = null;
+  let syncOwnerToken: symbol | null = null;
 
-  async function runWithWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
-    await ensureSchema();
+  function makeScopedPort(owner: symbol): D1StoragePort {
+    const isOwnerLive = (): boolean => activeLockOwner === owner;
+    const scoped: D1StoragePort = {
+      ...port,
+      async collectGarbage(opts = {}): Promise<PactiumRecord> {
+        const dryRun = opts.dryRun !== false;
+        if (dryRun || isOwnerLive()) {
+          return executeCollectGarbage(opts);
+        }
+        return runWithWriteLock(() => executeCollectGarbage(opts));
+      },
+      async withWriteLock<T>(
+        task: (scopedStorage?: D1StoragePort) => T | Promise<T>
+      ): Promise<T> {
+        if (isOwnerLive()) {
+          const prevSync = syncOwnerToken;
+          syncOwnerToken = owner;
+          try {
+            const pending = task(scoped);
+            syncOwnerToken = prevSync;
+            return await pending;
+          } catch (err) {
+            syncOwnerToken = prevSync;
+            throw err;
+          }
+        }
+        return runWithWriteLock(task);
+      }
+    };
+    Object.defineProperty(scoped, COLLECT_GARBAGE_UNLOCKED, {
+      value: executeCollectGarbage,
+      enumerable: false
+    });
+    return scoped;
+  }
+
+  function hasCurrentLockOwnership(): boolean {
     if (lockContext?.getStore()?.token === lockToken) {
-      return await task();
+      return true;
     }
+    return activeLockOwner !== null && syncOwnerToken === activeLockOwner;
+  }
+
+  async function runWithWriteLock<T>(
+    task: (scopedStorage?: D1StoragePort) => T | Promise<T>
+  ): Promise<T> {
+    assertOpen();
+    if (hasCurrentLockOwnership()) {
+      const owner = activeLockOwner!;
+      const scoped = makeScopedPort(owner);
+      const prevSync = syncOwnerToken;
+      syncOwnerToken = owner;
+      try {
+        const pending = task(scoped);
+        syncOwnerToken = prevSync;
+        return await pending;
+      } catch (err) {
+        syncOwnerToken = prevSync;
+        throw err;
+      }
+    }
+    await ensureSchema();
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
       release = resolve;
@@ -91,10 +158,25 @@ export function createD1StoragePort(
     const prev = lockTail;
     lockTail = prev.then(() => next);
     await prev;
+    const owner = Symbol("pactium-d1-lock-owner");
+    const scoped = makeScopedPort(owner);
+    activeLockOwner = owner;
+    const invokeTask = (): T | Promise<T> => {
+      const prevSync = syncOwnerToken;
+      syncOwnerToken = owner;
+      try {
+        return task(scoped);
+      } finally {
+        syncOwnerToken = prevSync;
+      }
+    };
     try {
       const ctx = { token: lockToken };
-      return lockContext ? await lockContext.run(ctx, () => task()) : await task();
+      return lockContext ? await lockContext.run(ctx, invokeTask) : await invokeTask();
     } finally {
+      if (activeLockOwner === owner) {
+        activeLockOwner = null;
+      }
       release();
     }
   }
@@ -473,9 +555,10 @@ export function createD1StoragePort(
 
     async collectGarbage(opts = {}): Promise<PactiumRecord> {
       const dryRun = opts.dryRun !== false;
-      return dryRun
-        ? executeCollectGarbage(opts)
-        : runWithWriteLock(() => executeCollectGarbage(opts));
+      if (dryRun || hasCurrentLockOwnership()) {
+        return executeCollectGarbage(opts);
+      }
+      return runWithWriteLock(() => executeCollectGarbage(opts));
     },
 
     async reclaimDatabasePages(): Promise<PactiumRecord> {
@@ -483,7 +566,9 @@ export function createD1StoragePort(
       return { reclaimed: 0, supported: false };
     },
 
-    async withWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
+    async withWriteLock<T>(
+      task: (scopedStorage?: D1StoragePort) => T | Promise<T>
+    ): Promise<T> {
       return runWithWriteLock(task);
     }
   };
