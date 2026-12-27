@@ -59,6 +59,7 @@ const SCOPE_DAG_META = "core:dag-meta";
 const SCOPE_DAG_COMPACTION = "core:dag-compaction";
 const SCOPE_DAG_CHILD = "core:dag-child";
 const SCOPE_SNAPSHOT = "core:snapshot";
+const COLLECT_GARBAGE_UNLOCKED = Symbol.for("pactium.storage.collectGarbageUnlocked");
 
 interface PersistedDagMeta {
   readonly commitCount: number;
@@ -160,27 +161,29 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       parentCtx.childTail = prevChild.then(() => nextChild);
 
       const childPromise = (async (): Promise<T> => {
-        await prevChild;
-        if (parentCtx.root.abortedError !== null) {
-          throw new PactiumLifecycleError(
-            "transaction_aborted",
-            "Cannot execute nested mutation inside an already-aborted mutation transaction."
-          );
-        }
-        const childCtx: AsyncLaneContext = {
-          token: activeLaneToken!,
-          root: parentCtx.root,
-          childTail: Promise.resolve()
-        };
         try {
-          return laneContext
-            ? await laneContext.run(childCtx, () => task(childCtx))
-            : await task(childCtx);
-        } catch (err) {
-          if (parentCtx.root.abortedError === null) {
-            parentCtx.root.abortedError = err;
+          await prevChild;
+          if (parentCtx.root.abortedError !== null) {
+            throw new PactiumLifecycleError(
+              "transaction_aborted",
+              "Cannot execute nested mutation inside an already-aborted mutation transaction."
+            );
           }
-          throw err;
+          const childCtx: AsyncLaneContext = {
+            token: activeLaneToken!,
+            root: parentCtx.root,
+            childTail: Promise.resolve()
+          };
+          try {
+            return laneContext
+              ? await laneContext.run(childCtx, () => task(childCtx))
+              : await task(childCtx);
+          } catch (err) {
+            if (parentCtx.root.abortedError === null) {
+              parentCtx.root.abortedError = err;
+            }
+            throw err;
+          }
         } finally {
           releaseChild();
         }
@@ -1463,11 +1466,19 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
           `index-node:ws-member:${wsId}`,
           `index-node:ws-state:${wsId}`
         ]);
+        const collectGarbageFn =
+          !dryRun && storage.withWriteLock
+            ? (
+                storage as PactiumStoragePort & {
+                  [COLLECT_GARBAGE_UNLOCKED]?: PactiumStoragePort["collectGarbage"];
+                }
+              )[COLLECT_GARBAGE_UNLOCKED] ?? storage.collectGarbage
+            : storage.collectGarbage;
         const gc =
           sweepKinds.length === 0
             ? { dryRun, reachableCount: retainedRoots.length, sweptCount: 0, sweptCids: [] as string[] }
-            : storage.collectGarbage
-              ? await storage.collectGarbage({
+            : collectGarbageFn
+              ? await collectGarbageFn({
                   roots: retainedRoots,
                   sweepKinds,
                   dryRun

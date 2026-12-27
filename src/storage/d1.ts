@@ -30,6 +30,27 @@ export interface D1StoragePort extends PactiumStoragePort {
 }
 
 const IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/u;
+const COLLECT_GARBAGE_UNLOCKED = Symbol.for("pactium.storage.collectGarbageUnlocked");
+
+interface AsyncContextStore<T> {
+  getStore(): T | undefined;
+  run<R>(store: T, fn: () => R): R;
+}
+
+function createAsyncLockContextStore<T>(): AsyncContextStore<T> | null {
+  const g = globalThis as {
+    AsyncLocalStorage?: new <V>() => AsyncContextStore<V>;
+    process?: {
+      getBuiltinModule?: (id: string) => {
+        AsyncLocalStorage?: new <V>() => AsyncContextStore<V>;
+      } | undefined;
+    };
+  };
+  const Ctor =
+    g.AsyncLocalStorage ??
+    g.process?.getBuiltinModule?.("node:async_hooks")?.AsyncLocalStorage;
+  return typeof Ctor === "function" ? new Ctor<T>() : null;
+}
 
 /**
  * Official thin Cloudflare D1 `batch()` storage adapter.
@@ -55,6 +76,28 @@ export function createD1StoragePort(
   let initialized = false;
   let closed = false;
   let lockTail: Promise<void> = Promise.resolve();
+  const lockToken = Symbol("pactium-d1-write-lock");
+  const lockContext = createAsyncLockContextStore<{ readonly token: symbol }>();
+
+  async function runWithWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
+    await ensureSchema();
+    if (lockContext?.getStore()?.token === lockToken) {
+      return await task();
+    }
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const prev = lockTail;
+    lockTail = prev.then(() => next);
+    await prev;
+    try {
+      const ctx = { token: lockToken };
+      return lockContext ? await lockContext.run(ctx, () => task()) : await task();
+    } finally {
+      release();
+    }
+  }
 
   function assertOpen(): void {
     if (closed) {
@@ -154,7 +197,63 @@ export function createD1StoragePort(
     return { statement, normalized: canonicalDecode(encoded) };
   }
 
-  return {
+  async function executeCollectGarbage(opts: {
+    roots?: readonly string[];
+    retain?: readonly string[];
+    sweepKinds?: readonly string[];
+    allowUnrestrictedSweep?: boolean;
+    createdBefore?: string;
+    dryRun?: boolean;
+  } = {}): Promise<PactiumRecord> {
+    const dryRun = opts.dryRun !== false;
+    const allowUnrestricted = opts.allowUnrestrictedSweep === true;
+    const hasExplicitSweepKinds = Array.isArray(opts.sweepKinds);
+    const sweepKinds = hasExplicitSweepKinds ? new Set(opts.sweepKinds) : null;
+
+    await ensureSchema();
+    const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
+    const reachable = new Set<string>();
+    const queue = [...roots];
+    while (queue.length > 0) {
+      const cid = queue.shift()!;
+      if (reachable.has(cid)) continue;
+      const row = await db
+        .prepare(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`)
+        .bind(cid)
+        .first<{ refs_json: string }>();
+      if (!row) continue;
+      reachable.add(cid);
+      for (const ref of JSON.parse(row.refs_json) as string[]) {
+        if (!reachable.has(ref)) queue.push(ref);
+      }
+    }
+    if ((!hasExplicitSweepKinds && !allowUnrestricted) || (hasExplicitSweepKinds && sweepKinds!.size === 0)) {
+      return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
+    }
+    const all = await db
+      .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
+      .all<{ cid: string; kind: string; created_at: string }>();
+    const swept: string[] = [];
+    const deleteStatements: D1PreparedStatementLike[] = [];
+    for (const row of all.results ?? []) {
+      if (reachable.has(row.cid)) continue;
+      if (sweepKinds && !sweepKinds.has(row.kind)) continue;
+      if (opts.createdBefore && row.created_at >= opts.createdBefore) continue;
+      swept.push(row.cid);
+      if (!dryRun) {
+        deleteStatements.push(db.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`).bind(row.cid));
+      }
+    }
+    if (!dryRun && deleteStatements.length > 0) {
+      const BATCH_LIMIT = 100;
+      for (let i = 0; i < deleteStatements.length; i += BATCH_LIMIT) {
+        await db.batch(deleteStatements.slice(i, i + BATCH_LIMIT));
+      }
+    }
+    return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+  }
+
+  const port: D1StoragePort = {
     protocol: PACTIUM_PROTOCOL,
     schema: PACTIUM_SCHEMA_VERSION,
     dataDir: options.dataDir ?? "d1://cloudflare-d1",
@@ -374,69 +473,9 @@ export function createD1StoragePort(
 
     async collectGarbage(opts = {}): Promise<PactiumRecord> {
       const dryRun = opts.dryRun !== false;
-      const allowUnrestricted = opts.allowUnrestrictedSweep === true;
-      const hasExplicitSweepKinds = Array.isArray(opts.sweepKinds);
-      const sweepKinds = hasExplicitSweepKinds ? new Set(opts.sweepKinds) : null;
-
-      const executeSweep = async (): Promise<PactiumRecord> => {
-        await ensureSchema();
-        const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
-        const reachable = new Set<string>();
-        const queue = [...roots];
-        while (queue.length > 0) {
-          const cid = queue.shift()!;
-          if (reachable.has(cid)) continue;
-          const row = await db
-            .prepare(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`)
-            .bind(cid)
-            .first<{ refs_json: string }>();
-          if (!row) continue;
-          reachable.add(cid);
-          for (const ref of JSON.parse(row.refs_json) as string[]) {
-            if (!reachable.has(ref)) queue.push(ref);
-          }
-        }
-        if ((!hasExplicitSweepKinds && !allowUnrestricted) || (hasExplicitSweepKinds && sweepKinds!.size === 0)) {
-          return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
-        }
-        const all = await db
-          .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
-          .all<{ cid: string; kind: string; created_at: string }>();
-        const swept: string[] = [];
-        const deleteStatements: D1PreparedStatementLike[] = [];
-        for (const row of all.results ?? []) {
-          if (reachable.has(row.cid)) continue;
-          if (sweepKinds && !sweepKinds.has(row.kind)) continue;
-          if (opts.createdBefore && row.created_at >= opts.createdBefore) continue;
-          swept.push(row.cid);
-          if (!dryRun) {
-            deleteStatements.push(db.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`).bind(row.cid));
-          }
-        }
-        if (!dryRun && deleteStatements.length > 0) {
-          const BATCH_LIMIT = 100;
-          for (let i = 0; i < deleteStatements.length; i += BATCH_LIMIT) {
-            await db.batch(deleteStatements.slice(i, i + BATCH_LIMIT));
-          }
-        }
-        return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
-      };
-
-      if (!dryRun) {
-        let release!: () => void;
-        const next = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const prev = lockTail;
-        lockTail = prev.then(() => next);
-        await prev;
-        try {
-          return await executeSweep();
-        } finally {
-          release();
-        }
-      }
-      return executeSweep();
+      return dryRun
+        ? executeCollectGarbage(opts)
+        : runWithWriteLock(() => executeCollectGarbage(opts));
     },
 
     async reclaimDatabasePages(): Promise<PactiumRecord> {
@@ -445,19 +484,12 @@ export function createD1StoragePort(
     },
 
     async withWriteLock<T>(task: () => T | Promise<T>): Promise<T> {
-      await ensureSchema();
-      let release!: () => void;
-      const next = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const prev = lockTail;
-      lockTail = prev.then(() => next);
-      await prev;
-      try {
-        return await task();
-      } finally {
-        release();
-      }
+      return runWithWriteLock(task);
     }
   };
+  Object.defineProperty(port, COLLECT_GARBAGE_UNLOCKED, {
+    value: executeCollectGarbage,
+    enumerable: false
+  });
+  return port;
 }

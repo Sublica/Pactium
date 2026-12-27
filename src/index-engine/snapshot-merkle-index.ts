@@ -343,7 +343,7 @@ export function verifyIndexProof(
   if (!domain || !rootHash) return false;
 
   if (proofType === PACTIUM_PROOF_TYPES.indexMembership) {
-    const key = safeText(proof.key);
+    const key = normalizeKey(proof.key);
     if (!key) return false;
     const entry = asRecord(proof.entry);
     const pathNodes = asArray<PactiumRecord>(proof.path);
@@ -358,7 +358,7 @@ export function verifyIndexProof(
   }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexNonMembership) {
-    const key = safeText(proof.key);
+    const key = normalizeKey(proof.key);
     if (!key) return false;
     if (proof.empty === true) {
       return (
@@ -430,9 +430,9 @@ export function verifyIndexProof(
   if (proofType === PACTIUM_PROOF_TYPES.indexRange) {
     const paths = asArray<PactiumRecord[]>(proof.paths);
     const rawItems = asArray<PactiumRecord>(proof.items);
-    const min = safeText(proof.min ?? proof.startKey);
-    const max = safeText(proof.max ?? proof.endKey);
-    const after = safeText(proof.after);
+    const min = normalizeKey(proof.min ?? proof.startKey);
+    const max = normalizeKey(proof.max ?? proof.endKey);
+    const after = normalizeKey(proof.after);
     const hasLimit = proof.limit !== undefined && proof.limit !== null;
     const limit = hasLimit ? Number(proof.limit) : undefined;
     if (hasLimit && (!Number.isSafeInteger(limit) || limit! < 0)) return false;
@@ -1362,7 +1362,7 @@ export function createVerifiableIndexEngine(options: {
       domain,
       root: rootCid,
       rootHash,
-      keys: [...keys],
+      keys: keys.map((k) => normalizeKey(k)),
       proofs
     };
   }
@@ -1370,9 +1370,9 @@ export function createVerifiableIndexEngine(options: {
   async function scan(rootCid: string, opts: PactiumIndexScanOptions = {}): Promise<PactiumRecord[]> {
     if (!rootCid) return [];
     const { entries } = await collectAllEntries(rootCid);
-    const min = opts.min ? String(opts.min) : "";
-    const max = opts.max ? String(opts.max) : "";
-    const after = opts.after ? String(opts.after) : "";
+    const min = normalizeKey(opts.min);
+    const max = normalizeKey(opts.max);
+    const after = normalizeKey(opts.after);
     const limit = opts.limit !== undefined ? Number(opts.limit) : entries.length;
     const filtered = entries.filter((e) => {
       if (min && compareKey(e.key, min) < 0) return false;
@@ -1388,8 +1388,9 @@ export function createVerifiableIndexEngine(options: {
     keyPrefix = "",
     opts: PactiumIndexScanOptions = {}
   ): Promise<PactiumRecord[]> {
+    const normalizedPrefix = normalizeKey(keyPrefix);
     const all = await scan(rootCid, { after: opts.after, limit: Number.MAX_SAFE_INTEGER });
-    const matched = all.filter((e) => String(e.key).startsWith(keyPrefix));
+    const matched = all.filter((e) => String(e.key).startsWith(normalizedPrefix));
     return opts.limit !== undefined ? matched.slice(0, Number(opts.limit)) : matched;
   }
 
@@ -1397,9 +1398,9 @@ export function createVerifiableIndexEngine(options: {
     const rootNode = await readNode(rootCid);
     const domain = safeText(rootNode.domain, defaultDomain);
     const rootHash = safeText(rootNode.nodeHash);
-    const min = safeText(opts.min);
-    const max = safeText(opts.max);
-    const after = safeText(opts.after);
+    const min = normalizeKey(opts.min);
+    const max = normalizeKey(opts.max);
+    const after = normalizeKey(opts.after);
     const hasLimit = opts.limit !== undefined;
     const limit = hasLimit ? Math.max(0, Number(opts.limit)) : undefined;
     const boundsFields = {

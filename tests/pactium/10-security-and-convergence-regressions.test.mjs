@@ -591,15 +591,189 @@ test("R2A-P0-04 & R2A-P0-05: explicit tx handle, rollback-only tainting on caugh
   assert.equal(gcImplicit.sweptCount, 0);
   assert.equal(await storage.hasBlock(b.cid), true);
 
-  // 5. Prolly Unicode NFC normalization parity
+  // 5. Prolly Unicode NFC normalization parity across get, prove, multiproof, scan, prefix, proveRange, and verifyIndexProof
   const engine = createVerifiableIndexEngine({ storage, domain: "nfc-test" });
   const nfdKey = "cafe\u0301"; // e + combining acute
   const nfcKey = "caf\u00e9"; // precomposed e-acute
-  const idx = await engine.createIndex([{ key: nfdKey, valueRef: "ref:1" }]);
+  const nfdKey2 = "cafe\u0301-2";
+  const nfcKey2 = "caf\u00e9-2";
+  const idx = await engine.createIndex([
+    { key: nfdKey, valueRef: "ref:1" },
+    { key: nfdKey2, valueRef: "ref:2" },
+    { key: "z-last", valueRef: "ref:z" }
+  ]);
   assert.equal((await engine.get(idx.root, nfcKey))?.valueRef, "ref:1");
+  assert.equal((await engine.get(idx.root, nfdKey))?.valueRef, "ref:1");
   const proof = await engine.prove(idx.root, nfcKey);
   assert.equal(verifyIndexProof(proof), true);
+  assert.equal(verifyIndexProof({ ...proof, key: nfdKey }), true);
+
+  const mp = await engine.proveMembershipMultiproof(idx.root, [nfdKey, nfcKey2]);
+  assert.deepEqual(mp.keys, [nfcKey, nfcKey2]);
+  assert.equal(verifyIndexProof(mp), true);
+
+  // Scan / prefix / proveRange with NFD bounds, cursors, and prefixes
+  const scanned = await engine.scan(idx.root, { min: nfdKey, max: nfdKey2 });
+  assert.deepEqual(scanned.map((e) => e.key), [nfcKey, nfcKey2]);
+  const scannedAfter = await engine.scan(idx.root, { after: nfdKey, max: nfdKey2 });
+  assert.deepEqual(scannedAfter.map((e) => e.key), [nfcKey2]);
+
+  const prefixed = await engine.prefix(idx.root, nfdKey);
+  assert.deepEqual(prefixed.map((e) => e.key), [nfcKey, nfcKey2]);
+  const prefixedAfter = await engine.prefix(idx.root, nfdKey, { after: nfdKey });
+  assert.deepEqual(prefixedAfter.map((e) => e.key), [nfcKey2]);
+
+  const rangeProof = await engine.proveRange(idx.root, { min: nfdKey, max: nfdKey2 });
+  assert.equal(rangeProof.min, nfcKey);
+  assert.equal(rangeProof.max, nfcKey2);
+  assert.deepEqual(rangeProof.items.map((e) => e.key), [nfcKey, nfcKey2]);
+  assert.equal(verifyIndexProof(rangeProof), true);
+  assert.equal(verifyIndexProof({ ...rangeProof, min: nfdKey, max: nfdKey2 }), true);
+
+  const rangeAfterProof = await engine.proveRange(idx.root, { after: nfdKey, max: nfdKey2 });
+  assert.equal(rangeAfterProof.after, nfcKey);
+  assert.deepEqual(rangeAfterProof.items.map((e) => e.key), [nfcKey2]);
+  assert.equal(verifyIndexProof(rangeAfterProof), true);
+
+  // Forged NFD non-membership proof for an existing NFC key MUST be rejected
+  assert.equal(
+    verifyIndexProof({
+      protocol: proof.protocol,
+      engine: proof.engine,
+      proofType: "index.non-membership.compact-prolly-boundary",
+      domain: proof.domain,
+      root: idx.root,
+      rootHash: idx.rootHash,
+      key: nfdKey,
+      empty: false,
+      leftKey: "",
+      rightKey: nfcKey2,
+      boundaryPaths: [proof.path]
+    }),
+    false,
+    "Must reject forged NFD non-membership proof of an existing NFC key"
+  );
 
   await core.close();
+});
+
+test("R3 P0-06 (1): aborted nested child transactions always release childTail and never deadlock subsequent children or outer tx", async () => {
+  const storage = createMemoryStoragePort();
+  const core = createPactium({ storage });
+
+  let settled = null;
+  await assert.rejects(
+    async () => {
+      await core.withMutationTransaction(async (tx) => {
+        const c1 = tx.withMutationTransaction(async (child) => {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          await child.appendOperationOutcome({ intentId: "does-not-exist" });
+        });
+        const c2 = tx.withMutationTransaction(async (child) => {
+          await child.recordOperation({ operationId: "child-2-should-abort", workspaceId: "ws-r3" });
+        });
+        const c3 = tx.withMutationTransaction(async (child) => {
+          await child.recordOperation({ operationId: "child-3-should-abort", workspaceId: "ws-r3" });
+        });
+        settled = await Promise.allSettled([c1, c2, c3]);
+      });
+    },
+    /transaction_rollback_only|rolled back/
+  );
+
+  assert.equal(settled.length, 3);
+  assert.equal(settled[0].status, "rejected");
+  assert.equal(settled[1].status, "rejected");
+  assert.equal(settled[2].status, "rejected");
+  assert.match(String(settled[1].reason?.message || settled[1].reason), /already-aborted|transaction_aborted/);
+  assert.match(String(settled[2].reason?.message || settled[2].reason), /already-aborted|transaction_aborted/);
+
+  // Subsequent outer transaction on the same core instance must succeed cleanly
+  await core.withMutationTransaction(async (tx) => {
+    await tx.recordOperation({ operationId: "post-abort-outer-ok", workspaceId: "ws-r3" });
+  });
+  const doc = await core.doctor();
+  assert.equal(doc.ok, true);
+  assert.equal(doc.ledgerSize, 2);
+
+  await core.close();
+});
+
+test("R3 P0-06 (2): D1Storage destructive GC and PactiumCore.compactStorage never self-deadlock on write lock", async () => {
+  const d1Db = new DatabaseSync(":memory:");
+  try {
+    const makeStmt = (query, bindings = []) => ({
+      _query: query,
+      _bindings: bindings,
+      bind(...values) {
+        return makeStmt(query, values);
+      },
+      async first(col) {
+        const row = d1Db.prepare(query).get(...bindings);
+        return !row ? null : col ? row[col] : row;
+      },
+      async all() {
+        return { results: d1Db.prepare(query).all(...bindings) };
+      },
+      async run() {
+        d1Db.prepare(query).run(...bindings);
+        return { success: true, meta: {} };
+      }
+    });
+    const d1 = {
+      prepare: (q) => makeStmt(q),
+      async batch(stmts) {
+        return Promise.all(stmts.map((s) => s.run()));
+      }
+    };
+    const storage = createD1StoragePort(d1);
+    const core = createPactium({ storage });
+
+    // Record an operation in workspace "ws-d1-gc" so sweepKinds is NON-EMPTY in compactStorage!
+    await core.recordOperation({ operationId: "d1-op-1", workspaceId: "ws-d1-gc" });
+    const orphanIndex = await storage.putBlock(
+      { orphan: true, ts: 1 },
+      { kind: "index-node:ws-order:ws-d1-gc" }
+    );
+    const orphanRaw = await storage.putBlock(
+      { orphan: true, ts: 2 },
+      { kind: "scratch-orphan" }
+    );
+
+    // 1. PactiumCore.compactStorage({ dryRun: false }) runs inside runInLane -> storage.withWriteLock -> collectGarbage!
+    const compacted = await core.compactStorage({ dryRun: false });
+    assert.equal(compacted.dryRun, false);
+    assert.ok(compacted.gc.sweptCount >= 1);
+    assert.ok(compacted.gc.sweptCids.includes(orphanIndex.cid));
+    assert.equal(await storage.hasBlock(orphanIndex.cid), false, "Orphan workspace index block must be swept");
+    assert.equal(await storage.hasBlock(orphanRaw.cid), true, "Unlisted kind must survive scoped compactStorage");
+
+    // 2. Direct re-entrant withWriteLock -> collectGarbage({ dryRun: false, allowUnrestrictedSweep: true })
+    const nestedGc = await storage.withWriteLock(() =>
+      storage.collectGarbage({
+        roots: [],
+        dryRun: false,
+        allowUnrestrictedSweep: true
+      })
+    );
+    assert.equal(nestedGc.dryRun, false);
+    assert.ok(nestedGc.sweptCount >= 1);
+    assert.equal(await storage.hasBlock(orphanRaw.cid), false, "Unrestricted sweep inside withWriteLock must sweep orphanRaw");
+
+    // 3. Standalone collectGarbage({ dryRun: false, allowUnrestrictedSweep: true })
+    const orphanStandalone = await storage.putBlock({ orphan: true, ts: 3 }, { kind: "scratch-2" });
+    const standaloneGc = await storage.collectGarbage({
+      roots: [],
+      dryRun: false,
+      allowUnrestrictedSweep: true
+    });
+    assert.equal(standaloneGc.dryRun, false);
+    assert.ok(standaloneGc.sweptCount >= 1);
+    assert.equal(await storage.hasBlock(orphanStandalone.cid), false);
+
+    await core.close();
+  } finally {
+    d1Db.close();
+  }
 });
 
