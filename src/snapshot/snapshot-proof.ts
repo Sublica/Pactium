@@ -292,11 +292,20 @@ export function verifySnapshotProof(
   }
 
   // 1. Recompute canonical transitionHash
-  const hasSignedLedgerHeads =
+  const hasAnySignedLedgerHead =
     cp.prevLedgerSize !== undefined ||
     cp.prevLedgerRootHash !== undefined ||
     cp.nextLedgerSize !== undefined ||
     cp.nextLedgerRootHash !== undefined;
+  const hasAllSignedLedgerHeads =
+    Number.isSafeInteger(cp.prevLedgerSize) &&
+    cp.prevLedgerSize! >= 0 &&
+    typeof cp.prevLedgerRootHash === "string" &&
+    isSha256PrefixedHex(cp.prevLedgerRootHash) &&
+    Number.isSafeInteger(cp.nextLedgerSize) &&
+    cp.nextLedgerSize! >= cp.prevLedgerSize! &&
+    typeof cp.nextLedgerRootHash === "string" &&
+    isSha256PrefixedHex(cp.nextLedgerRootHash);
 
   const recomputedTransitionHash = computeSnapshotTransitionHash({
     ledgerId: cp.ledgerId,
@@ -310,7 +319,7 @@ export function verifySnapshotProof(
     snapshotCid: cp.snapshotCid,
     snapshotBytes: cp.snapshotBytes,
     parentHeadHashes: cp.parentHeadHashes,
-    ...(hasSignedLedgerHeads
+    ...(hasAllSignedLedgerHeads
       ? {
           prevLedgerSize: cp.prevLedgerSize,
           prevLedgerRootHash: cp.prevLedgerRootHash,
@@ -330,18 +339,11 @@ export function verifySnapshotProof(
   }
 
   // 1b. Verify signed ledger head commitments when present or required
-  if (hasSignedLedgerHeads) {
+  if (hasAnySignedLedgerHead) {
     const validAnchor =
-      Number.isSafeInteger(cp.prevLedgerSize) &&
-      cp.prevLedgerSize! >= 0 &&
-      typeof cp.prevLedgerRootHash === "string" &&
-      isSha256PrefixedHex(cp.prevLedgerRootHash) &&
-      Number.isSafeInteger(cp.nextLedgerSize) &&
-      cp.nextLedgerSize! >= cp.prevLedgerSize! &&
-      typeof cp.nextLedgerRootHash === "string" &&
-      isSha256PrefixedHex(cp.nextLedgerRootHash) &&
-      proof.prevLedgerHead &&
-      proof.nextLedgerHead &&
+      hasAllSignedLedgerHeads &&
+      Boolean(proof.prevLedgerHead) &&
+      Boolean(proof.nextLedgerHead) &&
       cp.prevLedgerSize === proof.prevLedgerHead.size &&
       cp.prevLedgerRootHash === proof.prevLedgerHead.rootHash &&
       cp.nextLedgerSize === proof.nextLedgerHead.size &&

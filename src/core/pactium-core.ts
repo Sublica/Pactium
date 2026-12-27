@@ -30,6 +30,7 @@ import type {
   PactiumProofEnvelope,
   PactiumRecord,
   PactiumStoragePort,
+  PactiumTransactionContext,
   PactiumVerificationFailure,
   ProofPolicyConfig,
   SnapshotDeltaEntry,
@@ -55,6 +56,7 @@ const SCOPE_CAUSALITY = "core:causality";
 const SCOPE_STATE = "core:state";
 const SCOPE_DAG_COMMIT = "core:dag-commit";
 const SCOPE_DAG_META = "core:dag-meta";
+const SCOPE_DAG_COMPACTION = "core:dag-compaction";
 const SCOPE_DAG_CHILD = "core:dag-child";
 const SCOPE_SNAPSHOT = "core:snapshot";
 
@@ -65,8 +67,21 @@ interface PersistedDagMeta {
   readonly initialized: true;
 }
 
+interface PersistedDagCompactionManifest {
+  readonly latestTransitionHash: string;
+  readonly snapshotCid: string;
+  readonly compactedToSeq: number;
+  readonly compactedAnchors: readonly string[];
+}
+
+interface AsyncLaneRootState {
+  abortedError: unknown | null;
+  readonly activeChildren: Set<Promise<void>>;
+}
+
 interface AsyncLaneContext {
   readonly token: symbol;
+  readonly root: AsyncLaneRootState;
   childTail: Promise<void>;
 }
 
@@ -125,25 +140,61 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
   let activeLaneToken: symbol | null = null;
   const laneContext = createAsyncLaneContextStore();
 
-  async function runInLane<T>(task: () => T | Promise<T>): Promise<T> {
-    const parentCtx = laneContext?.getStore();
+  async function runInLane<T>(
+    task: (ctx: AsyncLaneContext) => T | Promise<T>,
+    explicitCtx?: AsyncLaneContext
+  ): Promise<T> {
+    const parentCtx = explicitCtx ?? laneContext?.getStore();
     if (parentCtx && activeLaneToken !== null && parentCtx.token === activeLaneToken) {
+      if (parentCtx.root.abortedError !== null) {
+        throw new PactiumLifecycleError(
+          "transaction_aborted",
+          "Cannot execute nested mutation inside an already-aborted mutation transaction."
+        );
+      }
       let releaseChild!: () => void;
       const nextChild = new Promise<void>((resolve) => {
         releaseChild = resolve;
       });
       const prevChild = parentCtx.childTail;
       parentCtx.childTail = prevChild.then(() => nextChild);
-      await prevChild;
-      const childCtx: AsyncLaneContext = {
-        token: activeLaneToken,
-        childTail: Promise.resolve()
-      };
-      try {
-        return await laneContext!.run(childCtx, () => task());
-      } finally {
-        releaseChild();
-      }
+
+      const childPromise = (async (): Promise<T> => {
+        await prevChild;
+        if (parentCtx.root.abortedError !== null) {
+          throw new PactiumLifecycleError(
+            "transaction_aborted",
+            "Cannot execute nested mutation inside an already-aborted mutation transaction."
+          );
+        }
+        const childCtx: AsyncLaneContext = {
+          token: activeLaneToken!,
+          root: parentCtx.root,
+          childTail: Promise.resolve()
+        };
+        try {
+          return laneContext
+            ? await laneContext.run(childCtx, () => task(childCtx))
+            : await task(childCtx);
+        } catch (err) {
+          if (parentCtx.root.abortedError === null) {
+            parentCtx.root.abortedError = err;
+          }
+          throw err;
+        } finally {
+          releaseChild();
+        }
+      })();
+
+      const tracked = childPromise.then(
+        () => undefined,
+        () => undefined
+      );
+      parentCtx.root.activeChildren.add(tracked);
+      tracked.finally(() => {
+        parentCtx.root.activeChildren.delete(tracked);
+      });
+      return await childPromise;
     }
 
     let release!: () => void;
@@ -158,14 +209,34 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     activeLaneToken = token;
     const rootCtx: AsyncLaneContext = {
       token,
+      root: { abortedError: null, activeChildren: new Set<Promise<void>>() },
       childTail: Promise.resolve()
+    };
+    const runBody = async (): Promise<T> => {
+      try {
+        const result = await task(rootCtx);
+        while (rootCtx.root.activeChildren.size > 0) {
+          await Promise.allSettled([...rootCtx.root.activeChildren]);
+        }
+        if (rootCtx.root.abortedError !== null) {
+          throw new PactiumLifecycleError(
+            "transaction_rollback_only",
+            "Mutation transaction rolled back because a nested mutation failed."
+          );
+        }
+        return result;
+      } finally {
+        while (rootCtx.root.activeChildren.size > 0) {
+          await Promise.allSettled([...rootCtx.root.activeChildren]);
+        }
+      }
     };
     const execute = async (): Promise<T> => {
       await storage.initialize();
       if (storage.withWriteLock) {
-        return await storage.withWriteLock(task);
+        return await storage.withWriteLock(runBody);
       }
-      return await task();
+      return await runBody();
     };
     try {
       return laneContext ? await laneContext.run(rootCtx, execute) : await execute();
@@ -274,14 +345,27 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     return map;
   }
 
+  async function loadCompactionManifestAnchors(ledgerId: string): Promise<string[]> {
+    const raw = await storage.getProtocolObject(SCOPE_DAG_COMPACTION, ledgerId, null);
+    if (raw && typeof raw === "object") {
+      const rec = asRecord(raw);
+      if (Array.isArray(rec.compactedAnchors)) {
+        return [...new Set(rec.compactedAnchors.map(String))].sort(compareUtf16);
+      }
+    }
+    return [];
+  }
+
   async function loadDagMeta(ledgerId: string): Promise<PersistedDagMeta> {
     const raw = await storage.getProtocolObject(SCOPE_DAG_META, ledgerId, null);
     if (raw && typeof raw === "object") {
       const rec = asRecord(raw);
       if (rec.initialized === true && Array.isArray(rec.heads)) {
-        const compactedAnchors = Array.isArray(rec.compactedAnchors)
+        const metaAnchors = Array.isArray(rec.compactedAnchors)
           ? rec.compactedAnchors.map(String)
           : [];
+        const compactedAnchors =
+          metaAnchors.length > 0 ? metaAnchors : await loadCompactionManifestAnchors(ledgerId);
         return {
           commitCount: Math.max(0, Number(rec.commitCount ?? 0)),
           heads: rec.heads.map(String),
@@ -290,20 +374,22 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         };
       }
     }
-    // One-time lazy hydration for pre-upgrade ledgers that already have persisted commits.
+    // One-time lazy hydration for pre-upgrade or reopened ledgers that already have persisted commits.
+    const persistedAnchors = await loadCompactionManifestAnchors(ledgerId);
     const existing = await loadDagCommitsMap(ledgerId);
     if (existing.size === 0) {
       const emptyMeta: PersistedDagMeta = {
         commitCount: 0,
         heads: [],
-        compactedAnchors: [],
+        compactedAnchors: persistedAnchors,
         initialized: true
       };
       return emptyMeta;
     }
     const dagStatus = verifyDagGraph({
       commits: [...existing.values()],
-      topologyMode: policy.topologyMode
+      topologyMode: policy.topologyMode,
+      compactedAncestorHashes: persistedAnchors
     });
     if (policy.topologyMode === "linear") {
       for (const commit of existing.values()) {
@@ -319,18 +405,17 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const hydrated: PersistedDagMeta = {
       commitCount: existing.size,
       heads: [...dagStatus.heads],
-      compactedAnchors: [],
+      compactedAnchors: persistedAnchors,
       initialized: true
     };
     await storage.putProtocolObject(SCOPE_DAG_META, ledgerId, hydrated);
     return hydrated;
   }
 
-  async function appendBlindCommit(input: {
+  async function appendBlindCommitInLane(input: {
     readonly commit: BlindCommit;
     readonly epochAuthKey?: Uint8Array;
   }) {
-    return runInLane(async () => {
       const { commit, epochAuthKey } = input;
       const ledgerId = safeText(commit?.ledgerId);
       const dagMeta = await loadDagMeta(ledgerId);
@@ -444,7 +529,13 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         heads: Object.freeze([...dagMeta.heads]),
         failures: []
       };
-    });
+  }
+
+  async function appendBlindCommit(input: {
+    readonly commit: BlindCommit;
+    readonly epochAuthKey?: Uint8Array;
+  }) {
+    return runInLane(() => appendBlindCommitInLane(input));
   }
 
   async function getDagCommit(ledgerId: string, commitHash: string): Promise<BlindCommit | null> {
@@ -481,13 +572,12 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     });
   }
 
-  async function commitSnapshot(input: {
+  async function commitSnapshotInLane(input: {
     readonly proof: SnapshotProof;
     readonly deltas?: readonly SnapshotDeltaEntry[];
     readonly expectedPrevStateRoot?: string;
     readonly now?: string;
   }) {
-    return runInLane(async () => {
       const verification = verifySnapshotProof(input.proof, policy, {
         expectedPrevStateRoot: input.expectedPrevStateRoot,
         deltas: input.deltas,
@@ -543,15 +633,53 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       const cp = input.proof.checkpoint;
       const prunedCommitHashes: string[] = [];
       let nextDagMeta: PersistedDagMeta | null = null;
+      let nextCompactionManifest: PersistedDagCompactionManifest | null = null;
 
       if (policy.snapshotPolicy.pruneIntermediateDeltas && storage.deleteProtocolObject) {
         const dagMeta = await loadDagMeta(cp.ledgerId);
         const commitsMap = await loadDagCommitsMap(cp.ledgerId);
         const remainingMap = new Map(commitsMap);
         const protectedHeads = new Set(cp.parentHeadHashes);
-        const prunedSet = new Set<string>();
 
-        for (const commit of commitsMap.values()) {
+        // Compute exact causal closure backwards from cp.parentHeadHashes so concurrent
+        // branches sharing sequence numbers in [fromSeq, toSeq] are NEVER pruned.
+        const causalClosure = new Set<string>();
+        const walkQueue = [...cp.parentHeadHashes];
+        while (walkQueue.length > 0) {
+          const hash = walkQueue.pop()!;
+          if (causalClosure.has(hash)) continue;
+          const commit = commitsMap.get(hash);
+          if (!commit) continue;
+          causalClosure.add(hash);
+          for (const pHash of commit.parentHashes) {
+            if (commitsMap.has(pHash) && !causalClosure.has(pHash)) {
+              walkQueue.push(pHash);
+            }
+          }
+        }
+
+        if (input.deltas && input.deltas.length > 0) {
+          for (const delta of input.deltas) {
+            if (commitsMap.has(delta.commitHash) && !causalClosure.has(delta.commitHash)) {
+              return {
+                ok: false,
+                prunedCommitHashes: [] as string[],
+                failures: [
+                  createVerificationFailure({
+                    layer: "snapshot",
+                    code: "snapshot_delta_not_in_causal_closure",
+                    message: `Delta commit ${delta.commitHash} is not an ancestor of checkpoint parentHeadHashes.`,
+                    evidenceRef: delta.commitHash
+                  })
+                ]
+              };
+            }
+          }
+        }
+
+        const prunedSet = new Set<string>();
+        for (const commitHash of causalClosure) {
+          const commit = commitsMap.get(commitHash)!;
           if (
             commit.seq >= cp.fromSeq &&
             commit.seq <= cp.toSeq &&
@@ -595,11 +723,18 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
             };
           }
 
+          const sortedAnchors = [...nextCompactedAnchors].sort(compareUtf16);
           nextDagMeta = {
             commitCount: remainingMap.size,
             heads: [...remainingStatus.heads],
-            compactedAnchors: [...nextCompactedAnchors].sort(compareUtf16),
+            compactedAnchors: sortedAnchors,
             initialized: true
+          };
+          nextCompactionManifest = {
+            latestTransitionHash: cp.transitionHash,
+            snapshotCid: cp.snapshotCid,
+            compactedToSeq: cp.toSeq,
+            compactedAnchors: sortedAnchors
           };
         }
       }
@@ -614,6 +749,9 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
             await storage.deleteProtocolObject(SCOPE_DAG_CHILD, `${cp.ledgerId}:${commitHash}`);
           }
         }
+        if (nextCompactionManifest) {
+          await storage.putProtocolObject(SCOPE_DAG_COMPACTION, cp.ledgerId, nextCompactionManifest);
+        }
         if (nextDagMeta) {
           await storage.putProtocolObject(SCOPE_DAG_META, cp.ledgerId, nextDagMeta);
         }
@@ -624,7 +762,15 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         prunedCommitHashes,
         failures: [] as PactiumVerificationFailure[]
       };
-    });
+  }
+
+  async function commitSnapshot(input: {
+    readonly proof: SnapshotProof;
+    readonly deltas?: readonly SnapshotDeltaEntry[];
+    readonly expectedPrevStateRoot?: string;
+    readonly now?: string;
+  }) {
+    return runInLane(() => commitSnapshotInLane(input));
   }
 
   async function getLatestSnapshot(ledgerId: string): Promise<SnapshotProof | null> {
@@ -873,7 +1019,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     return runInLane(() => appendOperationOutcomeInLane(input));
   }
 
-  async function recordOperationReceipt(
+  async function recordOperationReceiptInLane(
     input: PactiumRecord & {
       profile?: "receipt" | "on-change";
       changeKey?: string;
@@ -881,8 +1027,6 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       finalizeEnvelopeExtensions?: ((envelope: PactiumProofEnvelope) => unknown | Promise<unknown>) | null;
     } = {}
   ) {
-    assertStructuredFactMode("recordOperationReceipt");
-    return runInLane(async () => {
       const workspaceId = safeText(input.workspaceId, "default");
       const operationId = safeText(input.operationId, createId("op", { workspaceId, at: nowIso() }));
       const profile = input.profile === "on-change" ? "on-change" : "receipt";
@@ -1015,7 +1159,18 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         });
       }
       return { ...envelope, disposition: "recorded" as const };
-    });
+  }
+
+  async function recordOperationReceipt(
+    input: PactiumRecord & {
+      profile?: "receipt" | "on-change";
+      changeKey?: string;
+      changeDigest?: string;
+      finalizeEnvelopeExtensions?: ((envelope: PactiumProofEnvelope) => unknown | Promise<unknown>) | null;
+    } = {}
+  ) {
+    assertStructuredFactMode("recordOperationReceipt");
+    return runInLane(() => recordOperationReceiptInLane(input));
   }
 
   async function recordOperationInLane(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
@@ -1047,6 +1202,49 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         ledgerHead: await ledger.head()
       };
     });
+  }
+
+  function createTransactionContext(ctx: AsyncLaneContext): PactiumTransactionContext {
+    const tx: PactiumTransactionContext = {
+      appendBlindCommit: (input) =>
+        runInLane(() => appendBlindCommitInLane(input), ctx),
+      commitSnapshot: (input) =>
+        runInLane(() => commitSnapshotInLane(input), ctx),
+      beginOperationIntent: (input = {}) => {
+        assertStructuredFactMode("beginOperationIntent");
+        return runInLane(() => beginOperationIntentInLane(input), ctx);
+      },
+      appendOperationOutcome: (input = {}) => {
+        assertStructuredFactMode("appendOperationOutcome");
+        return runInLane(() => appendOperationOutcomeInLane(input), ctx);
+      },
+      recordOperationReceipt: (input = {}) => {
+        assertStructuredFactMode("recordOperationReceipt");
+        return runInLane(() => recordOperationReceiptInLane(input), ctx);
+      },
+      recordOperation: (input = {}) => {
+        assertStructuredFactMode("recordOperation");
+        return runInLane(() => recordOperationInLane(input), ctx);
+      },
+      recordOperations: (inputs = []) => {
+        assertStructuredFactMode("recordOperations");
+        return runInLane(async () => {
+          const envelopes: PactiumProofEnvelope[] = [];
+          for (const item of inputs) {
+            envelopes.push(await recordOperationInLane(item));
+          }
+          return {
+            protocol: PACTIUM_PROTOCOL,
+            count: envelopes.length,
+            envelopes,
+            ledgerHead: await ledger.head()
+          };
+        }, ctx);
+      },
+      withMutationTransaction: <T>(task: (tx: PactiumTransactionContext) => T | Promise<T>) =>
+        runInLane((childCtx) => task(createTransactionContext(childCtx)), ctx)
+    };
+    return Object.freeze(tx);
   }
 
   return {
@@ -1314,8 +1512,10 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       return storage.listProtocolObjectKeys ? storage.listProtocolObjectKeys(scope) : [];
     },
 
-    async withMutationTransaction<T>(task: () => T | Promise<T>): Promise<T> {
-      return runInLane(task);
+    async withMutationTransaction<T>(
+      task: (tx: PactiumTransactionContext) => T | Promise<T>
+    ): Promise<T> {
+      return runInLane((ctx) => task(createTransactionContext(ctx)));
     },
 
     async close() {

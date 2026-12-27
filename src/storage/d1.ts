@@ -373,47 +373,70 @@ export function createD1StoragePort(
     },
 
     async collectGarbage(opts = {}): Promise<PactiumRecord> {
-      await ensureSchema();
-      const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
-      const reachable = new Set<string>();
-      const queue = [...roots];
-      while (queue.length > 0) {
-        const cid = queue.shift()!;
-        if (reachable.has(cid)) continue;
-        const row = await db
-          .prepare(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`)
-          .bind(cid)
-          .first<{ refs_json: string }>();
-        if (!row) continue;
-        reachable.add(cid);
-        for (const ref of JSON.parse(row.refs_json) as string[]) {
-          if (!reachable.has(ref)) queue.push(ref);
-        }
-      }
+      const dryRun = opts.dryRun !== false;
+      const allowUnrestricted = opts.allowUnrestrictedSweep === true;
       const hasExplicitSweepKinds = Array.isArray(opts.sweepKinds);
       const sweepKinds = hasExplicitSweepKinds ? new Set(opts.sweepKinds) : null;
-      const dryRun = opts.dryRun !== false;
-      if (hasExplicitSweepKinds && sweepKinds!.size === 0) {
-        return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
-      }
-      const all = await db
-        .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
-        .all<{ cid: string; kind: string; created_at: string }>();
-      const swept: string[] = [];
-      const deleteStatements: D1PreparedStatementLike[] = [];
-      for (const row of all.results ?? []) {
-        if (reachable.has(row.cid)) continue;
-        if (sweepKinds && !sweepKinds.has(row.kind)) continue;
-        if (opts.createdBefore && row.created_at >= opts.createdBefore) continue;
-        swept.push(row.cid);
-        if (!dryRun) {
-          deleteStatements.push(db.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`).bind(row.cid));
+
+      const executeSweep = async (): Promise<PactiumRecord> => {
+        await ensureSchema();
+        const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
+        const reachable = new Set<string>();
+        const queue = [...roots];
+        while (queue.length > 0) {
+          const cid = queue.shift()!;
+          if (reachable.has(cid)) continue;
+          const row = await db
+            .prepare(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`)
+            .bind(cid)
+            .first<{ refs_json: string }>();
+          if (!row) continue;
+          reachable.add(cid);
+          for (const ref of JSON.parse(row.refs_json) as string[]) {
+            if (!reachable.has(ref)) queue.push(ref);
+          }
+        }
+        if ((!hasExplicitSweepKinds && !allowUnrestricted) || (hasExplicitSweepKinds && sweepKinds!.size === 0)) {
+          return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
+        }
+        const all = await db
+          .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
+          .all<{ cid: string; kind: string; created_at: string }>();
+        const swept: string[] = [];
+        const deleteStatements: D1PreparedStatementLike[] = [];
+        for (const row of all.results ?? []) {
+          if (reachable.has(row.cid)) continue;
+          if (sweepKinds && !sweepKinds.has(row.kind)) continue;
+          if (opts.createdBefore && row.created_at >= opts.createdBefore) continue;
+          swept.push(row.cid);
+          if (!dryRun) {
+            deleteStatements.push(db.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`).bind(row.cid));
+          }
+        }
+        if (!dryRun && deleteStatements.length > 0) {
+          const BATCH_LIMIT = 100;
+          for (let i = 0; i < deleteStatements.length; i += BATCH_LIMIT) {
+            await db.batch(deleteStatements.slice(i, i + BATCH_LIMIT));
+          }
+        }
+        return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+      };
+
+      if (!dryRun) {
+        let release!: () => void;
+        const next = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const prev = lockTail;
+        lockTail = prev.then(() => next);
+        await prev;
+        try {
+          return await executeSweep();
+        } finally {
+          release();
         }
       }
-      if (!dryRun && deleteStatements.length > 0) {
-        await db.batch(deleteStatements);
-      }
-      return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+      return executeSweep();
     },
 
     async reclaimDatabasePages(): Promise<PactiumRecord> {

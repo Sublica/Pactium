@@ -445,6 +445,7 @@ export interface PactiumStoragePort {
     roots?: string[];
     retain?: string[];
     sweepKinds?: string[];
+    allowUnrestrictedSweep?: boolean;
     createdBefore?: string;
     dryRun?: boolean;
   }): Promise<PactiumRecord>;
@@ -537,6 +538,17 @@ export interface PactiumCoreOptions {
   inMemory?: boolean;
 }
 
+export interface PactiumTransactionContext {
+  readonly appendBlindCommit: PactiumCore["appendBlindCommit"];
+  readonly commitSnapshot: PactiumCore["commitSnapshot"];
+  readonly beginOperationIntent: PactiumCore["beginOperationIntent"];
+  readonly appendOperationOutcome: PactiumCore["appendOperationOutcome"];
+  readonly recordOperationReceipt: PactiumCore["recordOperationReceipt"];
+  readonly recordOperation: PactiumCore["recordOperation"];
+  readonly recordOperations: PactiumCore["recordOperations"];
+  readonly withMutationTransaction: PactiumCore["withMutationTransaction"];
+}
+
 export interface PactiumCore {
   readonly protocol: typeof PACTIUM_PROTOCOL;
   readonly schema: typeof PACTIUM_SCHEMA_VERSION;
@@ -611,6 +623,6 @@ export interface PactiumCore {
   readLedgerLeaf(index: number): Promise<PactiumRecord | null>;
   readProtocolObject(scope: string, key: string, fallback?: unknown): Promise<unknown>;
   listProtocolObjectKeys(scope: string): Promise<string[]>;
-  withMutationTransaction<T>(task: () => T | Promise<T>): Promise<T>;
+  withMutationTransaction<T>(task: (tx: PactiumTransactionContext) => T | Promise<T>): Promise<T>;
   close(): Promise<void>;
 }

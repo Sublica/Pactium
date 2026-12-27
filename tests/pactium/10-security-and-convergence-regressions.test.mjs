@@ -457,3 +457,149 @@ test("P1-2: MAX_ENVELOPE_SIGNATURES = 64 supports 5-of-7 ML-DSA-87 quorum envelo
   assert.equal(verified.ok, true);
   assert.equal(verified.satisfiedSigners.length, 5);
 });
+
+test("R2A-P0-03: DAG compaction preserves concurrent branches sharing seqs and retains compactedAnchors across meta rebuild/reopen", async () => {
+  const s1 = makeSigner("r2-s1", 171);
+  const policy = createBlindCommitmentPolicy({
+    policyId: "r2-causal-compaction",
+    topologyMode: "hash_dag",
+    quorumPolicy: { mode: "single", minSigners: 1, eligibleSigners: [s1.eligible] },
+    blindCommitment: { maxPayloadBytes: 4096, minPayloadBytes: 1, requireEpochBlindToken: true },
+    snapshotPolicy: {
+      enabled: true,
+      requireConsistencyProof: true,
+      requireQuorumSignature: true,
+      pruneIntermediateDeltas: true
+    }
+  });
+  const storage = createMemoryStoragePort();
+  const pactium = createPactium({ storage, policy });
+  const ledgerId = "room-causal";
+  const epoch0Key = deriveEpochAuthKey({ epochSecret: new Uint8Array(32).fill(19), ledgerId, epoch: 0 });
+
+  const mk = (seq, parentHashes, label) => {
+    const payload = utf8Encode(label);
+    const payloadCid = cidForBytes(payload);
+    const stateRoot = protocolHash("state.commit", { seq, label });
+    return createBlindCommit({
+      ledgerId,
+      epoch: 0,
+      seq,
+      parentHashes,
+      payloadCid,
+      payloadBytes: payload.byteLength,
+      stateRoot,
+      blindToken: deriveEpochBlindToken({
+        epochAuthKey: epoch0Key,
+        ledgerId,
+        epoch: 0,
+        stateRoot,
+        payloadCid,
+        nonce: label
+      })
+    });
+  };
+
+  const c0 = mk(0, [], "c0");
+  const cA1 = mk(1, [c0.commitHash], "cA1");
+  const cA2 = mk(2, [cA1.commitHash], "cA2");
+  // Concurrent branch off c0 sharing seq=1 and seq=2 (NOT covered by snapshot of [cA2]!)
+  const cB1 = mk(1, [c0.commitHash], "cB1");
+  const cB2 = mk(2, [cB1.commitHash], "cB2");
+  for (const c of [c0, cA1, cA2, cB1, cB2]) {
+    assert.equal((await pactium.appendBlindCommit({ commit: c, epochAuthKey: epoch0Key })).ok, true);
+  }
+
+  const head = await pactium.readLedgerHead();
+  const leaves = [];
+  for (let i = 0; i < head.size; i += 1) leaves.push((await pactium.readLedgerLeaf(i)).leafHash);
+  const deltas = [cA1, cA2].map((c) => ({ commitHash: c.commitHash, payloadCid: c.payloadCid, seq: c.seq, epoch: c.epoch }));
+  const snapBytes = utf8Encode("snap-branch-a");
+  const proof = createSnapshotProof({
+    ledgerId,
+    epoch: 0,
+    fromSeq: 0,
+    toSeq: 2,
+    prevStateRoot: c0.stateRoot,
+    nextStateRoot: protocolHash("state.commit", { snap: "A" }),
+    deltas,
+    snapshotCid: cidForBytes(snapBytes),
+    snapshotBytes: snapBytes.byteLength,
+    parentHeadHashes: [cA2.commitHash],
+    prevLedgerHead: { size: 1, rootHash: computeMerkleTreeRoot(leaves.slice(0, 1)) },
+    ledgerLeafHashes: leaves,
+    signers: [s1]
+  });
+
+  const res = await pactium.commitSnapshot({ proof, deltas, expectedPrevStateRoot: c0.stateRoot });
+  assert.equal(res.ok, true);
+  // Only c0 and cA1 (strict causal ancestors of cA2) were pruned; concurrent branch cB1 & cB2 survived!
+  assert.deepEqual([...res.prunedCommitHashes].sort(), [c0.commitHash, cA1.commitHash].sort());
+  assert.ok(await pactium.getDagCommit(ledgerId, cB1.commitHash));
+  assert.ok(await pactium.getDagCommit(ledgerId, cB2.commitHash));
+
+  // Simulate reopen / deleted SCOPE_DAG_META -> lazy rebuild MUST restore compactedAnchors from SCOPE_DAG_COMPACTION!
+  await storage.deleteProtocolObject("core:dag-meta", ledgerId);
+  const reopened = createPactium({ storage, policy });
+  const dagCheck = await reopened.verifyDagConsistency({ ledgerId });
+  assert.equal(dagCheck.ok, true);
+  assert.deepEqual([...dagCheck.heads].sort(), [cA2.commitHash, cB2.commitHash].sort());
+  await reopened.close();
+});
+
+test("R2A-P0-04 & R2A-P0-05: explicit tx handle, rollback-only tainting on caught inner failure, detached child drain, and undefined sweepKinds safety", async () => {
+  const storage = createMemoryStoragePort();
+  const core = createPactium({ storage });
+
+  // 1. Explicit tx handle works without needing AsyncLocalStorage lookup
+  await core.withMutationTransaction(async (tx) => {
+    await tx.recordOperation({ operationId: "tx-explicit-1", workspaceId: "ws-tx" });
+    await tx.withMutationTransaction(async (innerTx) => {
+      await innerTx.recordOperation({ operationId: "tx-explicit-2", workspaceId: "ws-tx" });
+    });
+  });
+  assert.equal((await core.doctor()).ledgerSize, 4);
+
+  // 2. Caught inner failure taints outer transaction rollback-only -> rolls back all outer writes
+  await assert.rejects(
+    () =>
+      core.withMutationTransaction(async (tx) => {
+        await tx.recordOperation({ operationId: "tx-should-rollback", workspaceId: "ws-tx" });
+        try {
+          await tx.appendOperationOutcome({ intentId: "nonexistent-intent" });
+        } catch {
+          // Swallowing inner error must NOT commit partial outer writes!
+        }
+      }),
+    /transaction_rollback_only|rolled back/
+  );
+  assert.equal((await core.doctor()).ledgerSize, 4);
+
+  // 3. Detached child work inside withMutationTransaction is drained before outer resolves
+  let detachedFinished = false;
+  await core.withMutationTransaction(async (tx) => {
+    void tx.withMutationTransaction(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      detachedFinished = true;
+    });
+  });
+  assert.equal(detachedFinished, true);
+
+  // 4. R2A-P0-05: undefined sweepKinds sweeps 0 blocks unless allowUnrestrictedSweep: true
+  const b = await storage.putBlock({ preserve: true }, { kind: "precious" });
+  const gcImplicit = await storage.collectGarbage({ roots: [], dryRun: false });
+  assert.equal(gcImplicit.sweptCount, 0);
+  assert.equal(await storage.hasBlock(b.cid), true);
+
+  // 5. Prolly Unicode NFC normalization parity
+  const engine = createVerifiableIndexEngine({ storage, domain: "nfc-test" });
+  const nfdKey = "cafe\u0301"; // e + combining acute
+  const nfcKey = "caf\u00e9"; // precomposed e-acute
+  const idx = await engine.createIndex([{ key: nfdKey, valueRef: "ref:1" }]);
+  assert.equal((await engine.get(idx.root, nfcKey))?.valueRef, "ref:1");
+  const proof = await engine.prove(idx.root, nfcKey);
+  assert.equal(verifyIndexProof(proof), true);
+
+  await core.close();
+});
+

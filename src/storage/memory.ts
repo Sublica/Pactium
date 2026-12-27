@@ -237,10 +237,11 @@ export function createMemoryStoragePort(options: { readonly dataDir?: string } =
           if (!reachable.has(ref)) queue.push(ref);
         }
       }
+      const allowUnrestricted = opts.allowUnrestrictedSweep === true;
       const hasExplicitSweepKinds = Array.isArray(opts.sweepKinds);
       const sweepKinds = hasExplicitSweepKinds ? new Set(opts.sweepKinds) : null;
       const dryRun = opts.dryRun !== false;
-      if (hasExplicitSweepKinds && sweepKinds!.size === 0) {
+      if ((!hasExplicitSweepKinds && !allowUnrestricted) || (hasExplicitSweepKinds && sweepKinds!.size === 0)) {
         return {
           dryRun,
           reachableCount: reachable.size,

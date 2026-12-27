@@ -444,34 +444,36 @@ export function createDurableObjectSqliteStoragePort(
 
     async collectGarbage(opts = {}): Promise<PactiumRecord> {
       ensureSchemaSync();
-      const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
-      const reachable = new Set<string>();
-      const queue = [...roots];
-      while (queue.length > 0) {
-        const cid = queue.shift()!;
-        if (reachable.has(cid)) continue;
-        const rows = sql
-          .exec<{ refs_json: string }>(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`, cid)
-          .toArray();
-        if (rows.length === 0) continue;
-        reachable.add(cid);
-        for (const ref of JSON.parse(rows[0]!.refs_json) as string[]) {
-          if (!reachable.has(ref)) queue.push(ref);
-        }
-      }
+      const dryRun = opts.dryRun !== false;
+      const allowUnrestricted = opts.allowUnrestrictedSweep === true;
       const hasExplicitSweepKinds = Array.isArray(opts.sweepKinds);
       const sweepKinds = hasExplicitSweepKinds ? new Set(opts.sweepKinds) : null;
-      const dryRun = opts.dryRun !== false;
-      if (hasExplicitSweepKinds && sweepKinds!.size === 0) {
-        return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
-      }
-      const allRows = sql
-        .exec<{ cid: string; kind: string; created_at: string }>(
-          `SELECT cid, kind, created_at FROM ${blocksTable}`
-        )
-        .toArray();
-      const swept: string[] = [];
-      runTransactionSync(() => {
+
+      const executeSweep = (): PactiumRecord => {
+        const roots = [...asArray<string>(opts.roots), ...asArray<string>(opts.retain)].filter(Boolean);
+        const reachable = new Set<string>();
+        const queue = [...roots];
+        while (queue.length > 0) {
+          const cid = queue.shift()!;
+          if (reachable.has(cid)) continue;
+          const rows = sql
+            .exec<{ refs_json: string }>(`SELECT refs_json FROM ${blocksTable} WHERE cid = ?`, cid)
+            .toArray();
+          if (rows.length === 0) continue;
+          reachable.add(cid);
+          for (const ref of JSON.parse(rows[0]!.refs_json) as string[]) {
+            if (!reachable.has(ref)) queue.push(ref);
+          }
+        }
+        if ((!hasExplicitSweepKinds && !allowUnrestricted) || (hasExplicitSweepKinds && sweepKinds!.size === 0)) {
+          return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
+        }
+        const allRows = sql
+          .exec<{ cid: string; kind: string; created_at: string }>(
+            `SELECT cid, kind, created_at FROM ${blocksTable}`
+          )
+          .toArray();
+        const swept: string[] = [];
         for (const row of allRows) {
           if (reachable.has(row.cid)) continue;
           if (sweepKinds && !sweepKinds.has(row.kind)) continue;
@@ -481,8 +483,10 @@ export function createDurableObjectSqliteStoragePort(
             sql.exec(`DELETE FROM ${blocksTable} WHERE cid = ?`, row.cid);
           }
         }
-      });
-      return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+        return { dryRun, reachableCount: reachable.size, sweptCount: swept.length, sweptCids: swept };
+      };
+
+      return dryRun ? executeSweep() : runTransactionSync(executeSweep);
     },
 
     async reclaimDatabasePages(): Promise<PactiumRecord> {

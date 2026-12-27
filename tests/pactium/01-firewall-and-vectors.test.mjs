@@ -345,4 +345,14 @@ test("golden vectors: vectors/v1/hash-dag-and-blind-commit.json & snapshot-proof
     deltas: snapVec.deltas
   });
   assert.equal(snapOk.ok, true);
+
+  const anchoredSnapVec = await readVector("snapshot-proof-ledger-anchored.json");
+  const anchoredSnapOk = verifySnapshotProof(anchoredSnapVec.snapshotProof, policy, {
+    expectedPrevStateRoot: anchoredSnapVec.expectedPrevStateRoot,
+    expectedPrevLedgerHead: anchoredSnapVec.snapshotProof.prevLedgerHead,
+    expectedNextLedgerHead: anchoredSnapVec.snapshotProof.nextLedgerHead,
+    requireSignedLedgerHeads: true,
+    deltas: anchoredSnapVec.deltas
+  });
+  assert.equal(anchoredSnapOk.ok, true);
 });
