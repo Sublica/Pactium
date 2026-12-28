@@ -10,17 +10,17 @@ export function createAppendCondition(input: PactiumRecord = {}) {
     protocol: PACTIUM_PROTOCOL,
     schema: PACTIUM_SCHEMA_VERSION,
     conditionType: "pactium.append-condition",
-    workspaceId: safeText(input.workspaceId, "default"),
-    requiredLedgerHead: safeText(input.requiredLedgerHead || input.ledgerHead),
-    requiredWorkspaceOrderRoot: safeText(input.requiredWorkspaceOrderRoot || input.workspaceOrderRoot),
+    workspaceId: safeText(input["workspaceId"], "default"),
+    requiredLedgerHead: safeText(input["requiredLedgerHead"] || input["ledgerHead"]),
+    requiredWorkspaceOrderRoot: safeText(input["requiredWorkspaceOrderRoot"] || input["workspaceOrderRoot"]),
     requiredWorkspaceMembershipRoot: safeText(
-      input.requiredWorkspaceMembershipRoot || input.workspaceMembershipRoot
+      input["requiredWorkspaceMembershipRoot"] || input["workspaceMembershipRoot"]
     ),
-    requiredOpenIntentState: normalizeCanonicalValue(asRecord(input.requiredOpenIntentState)),
-    requiredOutcomeState: normalizeCanonicalValue(asRecord(input.requiredOutcomeState)),
-    expectedCausalityRefs: asArray(input.expectedCausalityRefs).map(String),
-    allowMissingCausalityRefs: input.allowMissingCausalityRefs === true,
-    createdAt: safeText(input.createdAt) || nowIso()
+    requiredOpenIntentState: normalizeCanonicalValue(asRecord(input["requiredOpenIntentState"])),
+    requiredOutcomeState: normalizeCanonicalValue(asRecord(input["requiredOutcomeState"])),
+    expectedCausalityRefs: asArray(input["expectedCausalityRefs"]).map(String),
+    allowMissingCausalityRefs: input["allowMissingCausalityRefs"] === true,
+    createdAt: safeText(input["createdAt"]) || nowIso()
   };
   return {
     ...payload,
@@ -32,9 +32,9 @@ export function createAppendCondition(input: PactiumRecord = {}) {
 function requiredStateMatches(required: unknown, actual: PactiumRecord): boolean {
   const state = asRecord(required);
   if (Object.keys(state).length === 0) return true;
-  if (typeof state.exists === "boolean" && actual.exists !== state.exists) return false;
-  if (state.intentId && actual.intentId !== state.intentId) return false;
-  if (state.outcomeId && actual.outcomeId !== state.outcomeId) return false;
+  if (typeof state["exists"] === "boolean" && actual["exists"] !== state["exists"]) return false;
+  if (state["intentId"] && actual["intentId"] !== state["intentId"]) return false;
+  if (state["outcomeId"] && actual["outcomeId"] !== state["outcomeId"]) return false;
   return true;
 }
 
@@ -57,65 +57,65 @@ export async function assertAppendCondition(
   const knownCausalityRefs = context.knownCausalityRefs ?? new Set<string>();
 
   if (
-    condition.requiredLedgerHead &&
-    condition.requiredLedgerHead !== currentHead.headId &&
-    condition.requiredLedgerHead !== currentHead.root &&
-    condition.requiredLedgerHead !== currentHead.rootHash
+    condition["requiredLedgerHead"] &&
+    condition["requiredLedgerHead"] !== currentHead["headId"] &&
+    condition["requiredLedgerHead"] !== currentHead["root"] &&
+    condition["requiredLedgerHead"] !== currentHead["rootHash"]
   ) {
     throw new PactiumLifecycleError("ledger_head_conflict", "Append condition required a different Ledger head.", {
-      requiredLedgerHead: condition.requiredLedgerHead,
-      currentHeadId: currentHead.headId || "",
-      currentRoot: currentHead.root || "",
-      currentRootHash: currentHead.rootHash || ""
+      requiredLedgerHead: condition["requiredLedgerHead"],
+      currentHeadId: currentHead["headId"] || "",
+      currentRoot: currentHead["root"] || "",
+      currentRootHash: currentHead["rootHash"] || ""
     });
   }
-  if (condition.requiredWorkspaceOrderRoot && condition.requiredWorkspaceOrderRoot !== workspace.orderRoot) {
+  if (condition["requiredWorkspaceOrderRoot"] && condition["requiredWorkspaceOrderRoot"] !== workspace["orderRoot"]) {
     throw new PactiumLifecycleError(
       "workspace_order_root_conflict",
       "Append condition required a different workspace order root.",
       {
-        requiredWorkspaceOrderRoot: condition.requiredWorkspaceOrderRoot,
-        currentWorkspaceOrderRoot: workspace.orderRoot || ""
+        requiredWorkspaceOrderRoot: condition["requiredWorkspaceOrderRoot"],
+        currentWorkspaceOrderRoot: workspace["orderRoot"] || ""
       }
     );
   }
   if (
-    condition.requiredWorkspaceMembershipRoot &&
-    condition.requiredWorkspaceMembershipRoot !== workspace.membershipRoot
+    condition["requiredWorkspaceMembershipRoot"] &&
+    condition["requiredWorkspaceMembershipRoot"] !== workspace["membershipRoot"]
   ) {
     throw new PactiumLifecycleError(
       "workspace_membership_root_conflict",
       "Append condition required a different workspace membership root.",
       {
-        requiredWorkspaceMembershipRoot: condition.requiredWorkspaceMembershipRoot,
-        currentWorkspaceMembershipRoot: workspace.membershipRoot || ""
+        requiredWorkspaceMembershipRoot: condition["requiredWorkspaceMembershipRoot"],
+        currentWorkspaceMembershipRoot: workspace["membershipRoot"] || ""
       }
     );
   }
   if (
     phase === "intent" &&
     context.openIntentState &&
-    !requiredStateMatches(condition.requiredOpenIntentState, context.openIntentState)
+    !requiredStateMatches(condition["requiredOpenIntentState"], context.openIntentState)
   ) {
     throw new PactiumLifecycleError(
       "open_intent_state_conflict",
       "Append condition required a different open-intent state.",
-      { requiredOpenIntentState: condition.requiredOpenIntentState, actual: context.openIntentState }
+      { requiredOpenIntentState: condition["requiredOpenIntentState"], actual: context.openIntentState }
     );
   }
   if (
     phase === "outcome" &&
     context.outcomeState &&
-    !requiredStateMatches(condition.requiredOutcomeState, context.outcomeState)
+    !requiredStateMatches(condition["requiredOutcomeState"], context.outcomeState)
   ) {
     throw new PactiumLifecycleError(
       "outcome_state_conflict",
       "Append condition required a different outcome state.",
-      { requiredOutcomeState: condition.requiredOutcomeState, actual: context.outcomeState }
+      { requiredOutcomeState: condition["requiredOutcomeState"], actual: context.outcomeState }
     );
   }
-  if (!condition.allowMissingCausalityRefs) {
-    for (const ref of asArray<string>(condition.expectedCausalityRefs)) {
+  if (!condition["allowMissingCausalityRefs"]) {
+    for (const ref of asArray<string>(condition["expectedCausalityRefs"])) {
       const known =
         knownCausalityRefs.has(ref) ||
         (typeof context.hasCausalityRef === "function" && (await context.hasCausalityRef(ref)));

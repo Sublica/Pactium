@@ -29,13 +29,13 @@ export function createMaintenanceTaskEngine(options: { readonly pactium?: Pactiu
     }
     if (task.taskType === "storage-gc" && pactium) {
       const input = asRecord(task.input);
-      const pages = Number(input.reclaimPages);
+      const pages = Number(input["reclaimPages"]);
       return {
         protocol: PACTIUM_PROTOCOL,
         taskId: task.taskId,
         ok: true,
         result: await pactium.compactStorage({
-          dryRun: input.dryRun !== false,
+          dryRun: input["dryRun"] !== false,
           reclaimPages: Number.isSafeInteger(pages) ? Math.max(0, pages) : 0
         })
       };

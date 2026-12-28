@@ -18,13 +18,13 @@ export function createVerificationFailure(input: PactiumRecord = {}): PactiumVer
   const record = asRecord(input);
   const failure: PactiumVerificationFailure = {
     protocol: PACTIUM_PROTOCOL,
-    layer: safeText(record.layer, "verification"),
-    code: safeText(record.code, "verification_failed"),
-    severity: safeText(record.severity, "error"),
-    message: safeText(record.message),
-    evidenceRef: safeText(record.evidenceRef),
-    repairable: Boolean(record.repairable),
-    details: asRecord(record.details)
+    layer: safeText(record["layer"], "verification"),
+    code: safeText(record["code"], "verification_failed"),
+    severity: safeText(record["severity"], "error"),
+    message: safeText(record["message"]),
+    evidenceRef: safeText(record["evidenceRef"]),
+    repairable: Boolean(record["repairable"]),
+    details: asRecord(record["details"])
   };
   return failure;
 }

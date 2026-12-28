@@ -9,7 +9,7 @@ export function createAppendOnlyEventLog(options: {
   readonly storage: PactiumStoragePort;
   readonly protocolObjectScope?: string;
   readonly hashDomain?: string;
-  readonly createEventId?: (input: PactiumRecord) => string;
+  readonly createEventId?: ((input: PactiumRecord) => string) | undefined;
   readonly withWriteLock?: <T>(task: () => T | Promise<T>) => Promise<T>;
 }) {
   const storage = options.storage;
@@ -35,8 +35,8 @@ export function createAppendOnlyEventLog(options: {
       const partition = safeText(input.partition, "default");
       const metaKey = `partition:${partition}:meta`;
       const meta = asRecord(await storage.getProtocolObject(scope, metaKey, { count: 0, tailHash: "" }));
-      const seq = Number(meta.count ?? 0);
-      const prevHash = safeText(meta.tailHash);
+      const seq = Number(meta["count"] ?? 0);
+      const prevHash = safeText(meta["tailHash"]);
       const eventId = input.eventId || makeEventId({ partition, seq, type: input.type });
       const createdAt = input.createdAt || nowIso();
       const normalizedPayload = normalizeCanonicalValue(input.payload ?? null);
@@ -73,13 +73,13 @@ export function createAppendOnlyEventLog(options: {
 
   function computeEventHash(event: PactiumRecord): string {
     return protocolHash(hashDomain, {
-      createdAt: event.createdAt,
-      eventId: event.eventId,
-      partition: event.partition,
-      payload: event.payload,
-      prevHash: event.prevHash,
-      seq: event.seq,
-      type: event.type
+      createdAt: event["createdAt"],
+      eventId: event["eventId"],
+      partition: event["partition"],
+      payload: event["payload"],
+      prevHash: event["prevHash"],
+      seq: event["seq"],
+      type: event["type"]
     });
   }
 
@@ -92,7 +92,7 @@ export function createAppendOnlyEventLog(options: {
     const meta = asRecord(
       await storage.getProtocolObject(scope, `partition:${partition}:meta`, { count: 0, tailHash: "" })
     );
-    const count = Number(meta.count ?? 0);
+    const count = Number(meta["count"] ?? 0);
     if (!Number.isSafeInteger(seq) || seq < 0 || seq >= count) {
       return { ok: false, partition, seq, error: `missing_event_at_${seq}` };
     }
@@ -101,11 +101,11 @@ export function createAppendOnlyEventLog(options: {
       return { ok: false, partition, seq, error: `missing_event_at_${seq}` };
     }
     const expected = computeEventHash(event);
-    if (event.eventHash !== expected) {
+    if (event["eventHash"] !== expected) {
       return { ok: false, partition, seq, error: `event_hash_mismatch_at_${seq}` };
     }
     if (seq === 0) {
-      if (event.prevHash !== "") {
+      if (event["prevHash"] !== "") {
         return { ok: false, partition, seq, error: "prev_hash_mismatch_at_0" };
       }
     } else {
@@ -114,15 +114,15 @@ export function createAppendOnlyEventLog(options: {
         return { ok: false, partition, seq, error: `missing_event_at_${seq - 1}` };
       }
       const prevExpected = computeEventHash(prev);
-      if (prev.eventHash !== prevExpected) {
+      if (prev["eventHash"] !== prevExpected) {
         return { ok: false, partition, seq, error: `event_hash_mismatch_at_${seq - 1}` };
       }
-      if (event.prevHash !== prevExpected) {
+      if (event["prevHash"] !== prevExpected) {
         return { ok: false, partition, seq, error: `prev_hash_mismatch_at_${seq}` };
       }
     }
     if (seq === count - 1) {
-      if (expected !== safeText(meta.tailHash)) {
+      if (expected !== safeText(meta["tailHash"])) {
         return { ok: false, partition, seq, error: "tail_hash_mismatch" };
       }
     } else {
@@ -130,7 +130,7 @@ export function createAppendOnlyEventLog(options: {
       if (!next) {
         return { ok: false, partition, seq, error: `missing_event_at_${seq + 1}` };
       }
-      if (next.prevHash !== expected) {
+      if (next["prevHash"] !== expected) {
         return { ok: false, partition, seq, error: `prev_hash_mismatch_at_${seq + 1}` };
       }
     }
@@ -150,23 +150,23 @@ export function createAppendOnlyEventLog(options: {
     const meta = asRecord(
       await storage.getProtocolObject(scope, `partition:${partition}:meta`, { count: 0, tailHash: "" })
     );
-    const count = Number(meta.count ?? 0);
+    const count = Number(meta["count"] ?? 0);
     let prevHash = "";
     for (let seq = 0; seq < count; seq += 1) {
       const event = await getEvent(partition, seq);
       if (!event) {
         return { ok: false, partition, checked: seq, error: `missing_event_at_${seq}` };
       }
-      if (event.prevHash !== prevHash) {
+      if (event["prevHash"] !== prevHash) {
         return { ok: false, partition, checked: seq, error: `prev_hash_mismatch_at_${seq}` };
       }
       const expected = computeEventHash(event);
-      if (event.eventHash !== expected) {
+      if (event["eventHash"] !== expected) {
         return { ok: false, partition, checked: seq, error: `event_hash_mismatch_at_${seq}` };
       }
       prevHash = expected;
     }
-    if (prevHash !== safeText(meta.tailHash)) {
+    if (prevHash !== safeText(meta["tailHash"])) {
       return { ok: false, partition, checked: count, error: "tail_hash_mismatch" };
     }
     return { ok: true, partition, checked: count, tailHash: prevHash };

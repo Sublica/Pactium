@@ -37,7 +37,7 @@ import type {
   SnapshotProof
 } from "../protocol/types.js";
 import { createRepairPlanner } from "../repair/planner.js";
-import { asArray, asRecord, nowIso, safeText } from "../shared/records.js";
+import { asArray, asRecord, isSha256PrefixedHex, nowIso, safeText } from "../shared/records.js";
 import { verifySnapshotProof } from "../snapshot/snapshot-proof.js";
 import { createMemoryStoragePort } from "../storage/memory.js";
 import { createVerificationFailure, PactiumLifecycleError } from "../verification/failure.js";
@@ -115,9 +115,9 @@ function padOrdinal(value: number): string {
 }
 
 function subjectHashOf(input: PactiumRecord): string {
-  return input.subject == null
+  return input["subject"] == null
     ? ""
-    : protocolHash("operation.subject", normalizeCanonicalValue(asRecord(input.subject)));
+    : protocolHash("operation.subject", normalizeCanonicalValue(asRecord(input["subject"])));
 }
 
 /**
@@ -261,10 +261,10 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       const rec = asRecord(existing);
       return {
         workspaceId,
-        nextOrdinal: Number(rec.nextOrdinal ?? 0),
-        orderRoot: safeText(rec.orderRoot),
-        membershipRoot: safeText(rec.membershipRoot),
-        stateRoot: safeText(rec.stateRoot)
+        nextOrdinal: Number(rec["nextOrdinal"] ?? 0),
+        orderRoot: safeText(rec["orderRoot"]),
+        membershipRoot: safeText(rec["membershipRoot"]),
+        stateRoot: safeText(rec["stateRoot"])
       };
     }
     const emptyOrder = await indexEngine.createIndex([], { domain: `ws-order:${workspaceId}` });
@@ -273,9 +273,9 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const created = {
       workspaceId,
       nextOrdinal: 0,
-      orderRoot: String(emptyOrder.root),
-      membershipRoot: String(emptyMember.root),
-      stateRoot: String(emptyState.root)
+      orderRoot: String(emptyOrder["root"]),
+      membershipRoot: String(emptyMember["root"]),
+      stateRoot: String(emptyState["root"])
     };
     await storage.putProtocolObject(SCOPE_WORKSPACE, workspaceId, created);
     return created;
@@ -308,8 +308,8 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       const nextState = await indexEngine.mutate(stateRoot, [...stateMutations], {
         domain: `ws-state:${workspaceId}`
       });
-      stateRoot = String(nextState.root);
-      const firstKey = safeText(stateMutations[0]?.key);
+      stateRoot = String(nextState["root"]);
+      const firstKey = safeText(stateMutations[0]?.["key"]);
       if (firstKey) {
         stateProofs.push(await indexEngine.prove(stateRoot, firstKey));
       }
@@ -317,8 +317,8 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const updated = {
       workspaceId,
       nextOrdinal: ordinal + 1,
-      orderRoot: String(nextOrder.root),
-      membershipRoot: String(nextMember.root),
+      orderRoot: String(nextOrder["root"]),
+      membershipRoot: String(nextMember["root"]),
       stateRoot
     };
     await storage.putProtocolObject(SCOPE_WORKSPACE, workspaceId, updated);
@@ -352,8 +352,8 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const raw = await storage.getProtocolObject(SCOPE_DAG_COMPACTION, ledgerId, null);
     if (raw && typeof raw === "object") {
       const rec = asRecord(raw);
-      if (Array.isArray(rec.compactedAnchors)) {
-        return [...new Set(rec.compactedAnchors.map(String))].sort(compareUtf16);
+      if (Array.isArray(rec["compactedAnchors"])) {
+        return [...new Set(rec["compactedAnchors"].map(String))].sort(compareUtf16);
       }
     }
     return [];
@@ -363,15 +363,15 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     const raw = await storage.getProtocolObject(SCOPE_DAG_META, ledgerId, null);
     if (raw && typeof raw === "object") {
       const rec = asRecord(raw);
-      if (rec.initialized === true && Array.isArray(rec.heads)) {
-        const metaAnchors = Array.isArray(rec.compactedAnchors)
-          ? rec.compactedAnchors.map(String)
+      if (rec["initialized"] === true && Array.isArray(rec["heads"])) {
+        const metaAnchors = Array.isArray(rec["compactedAnchors"])
+          ? rec["compactedAnchors"].map(String)
           : [];
         const compactedAnchors =
           metaAnchors.length > 0 ? metaAnchors : await loadCompactionManifestAnchors(ledgerId);
         return {
-          commitCount: Math.max(0, Number(rec.commitCount ?? 0)),
-          heads: rec.heads.map(String),
+          commitCount: Math.max(0, Number(rec["commitCount"] ?? 0)),
+          heads: rec["heads"].map(String),
           compactedAnchors,
           initialized: true
         };
@@ -613,7 +613,8 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
                 newHead: liveHead,
                 proof: liveConsistency
               });
-            } catch {
+            } catch (error) {
+              if (!(error instanceof RangeError)) throw error;
               ledgerAnchored = false;
             }
           }
@@ -791,44 +792,46 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     }
   }
 
+  async function replayRecord(scope: string, key: string) {
+    const missing = Symbol("absent replay record");
+    const raw = await storage.getProtocolObject(scope, key, missing);
+    if (raw === missing) return null;
+    const record = asRecord(raw);
+    if (typeof record["envelopeId"] !== "string" || !record["envelopeId"]) throw new Error("Corrupt replay reference.");
+    return record;
+  }
+
   async function beginOperationIntentInLane(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
-      const workspaceId = safeText(input.workspaceId, "default");
-      const operationId = safeText(input.operationId, createId("op", { workspaceId, at: nowIso() }));
-      const idempotencyKey = safeText(input.idempotencyKey);
+      const workspaceId = safeText(input["workspaceId"], "default");
+      const operationId = safeText(input["operationId"], createId("op", { workspaceId, at: nowIso() }));
+      const idempotencyKey = safeText(input["idempotencyKey"]);
       const inputDigest =
-        safeText(input.inputDigest) ||
-        protocolHash("operation.intent", normalizeCanonicalValue(input.input ?? { operationId }));
+        safeText(input["inputDigest"]) ||
+        protocolHash("operation.intent", normalizeCanonicalValue(input["input"] ?? { operationId }));
       const intentId =
-        safeText(input.intentId) ||
+        safeText(input["intentId"]) ||
         createId("intent", { workspaceId, operationId, idempotencyKey, inputDigest });
 
       if (idempotencyKey) {
         const idemKey = `intent:${workspaceId}:${idempotencyKey}`;
-        const prev = await storage.getProtocolObject(SCOPE_IDEMPOTENCY, idemKey, null);
+        const prev = await replayRecord(SCOPE_IDEMPOTENCY, idemKey);
         if (prev) {
           const prevRec = asRecord(prev);
-          if (prevRec.inputDigest !== inputDigest) {
+          if (prevRec["inputDigest"] !== inputDigest) {
             throw new PactiumLifecycleError(
               "idempotency_conflict",
               `Idempotency conflict for intent key ${idempotencyKey}.`
             );
           }
-          const existingEnv = await storage.getProtocolObject(
-            SCOPE_ENVELOPE,
-            String(prevRec.envelopeId),
-            null
-          );
-          if (existingEnv) {
-            return { ...(existingEnv as PactiumProofEnvelope), replayed: true, disposition: "replayed" };
-          }
+          return replayEnvelope(prevRec["envelopeId"], "operation.intent");
         }
       }
 
       const currentHead = await ledger.head();
       const ws = await loadWorkspace(workspaceId);
       const existingOpen = await storage.getProtocolObject(SCOPE_INTENT, intentId, null);
-      if (input.appendCondition) {
-        await assertAppendCondition(asRecord(input.appendCondition), {
+      if (input["appendCondition"]) {
+        await assertAppendCondition(asRecord(input["appendCondition"]), {
           phase: "intent",
           currentHead: asRecord(currentHead),
           workspace: ws,
@@ -845,8 +848,8 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         workspaceId,
         inputDigest,
         subjectHash: subjectHashOf(input),
-        causalityRefs: asArray(input.causalityRefs).map(String),
-        createdAt: safeText(input.createdAt) || nowIso()
+        causalityRefs: asArray(input["causalityRefs"]).map(String),
+        createdAt: safeText(input["createdAt"]) || nowIso()
       });
       const factBlock = await storage.putBlock(fact, { kind: "operation-fact" });
       const factHash = protocolHash("operation.intent", fact);
@@ -854,22 +857,22 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       const appended = await ledger.append({
         factType: "operation.intent",
         factId: intentId,
-        factCid: String(factBlock.cid),
+        factCid: String(factBlock["cid"]),
         factHash,
         workspaceId
       });
-      const wsUpdate = await updateWorkspace(workspaceId, String(appended.entry.eventId), String(factBlock.cid));
+      const wsUpdate = await updateWorkspace(workspaceId, String(appended.entry["eventId"]), String(factBlock["cid"]));
       const proofRefs = [
-        await createProofRef(storage, appended.inclusionProof as unknown as PactiumRecord),
+        await createProofRef(storage, { ...appended.inclusionProof }),
         await createProofRef(storage, wsUpdate.membershipProof)
       ];
-      const extensions = await materializeExtensions(asArray<PactiumRecord>(input.extensions));
+      const extensions = await materializeExtensions(asArray<PactiumRecord>(input["extensions"]));
 
       const envelope = finalizeEnvelope({
         envelopeKind: "operation.intent",
         factType: "operation.intent",
         factId: intentId,
-        factRef: { cid: String(factBlock.cid), factHash, eventId: String(appended.entry.eventId) },
+        factRef: { cid: String(factBlock["cid"]), factHash, eventId: String(appended.entry["eventId"]) },
         ledgerHead: appended.head,
         proofRefs,
         extensions,
@@ -883,7 +886,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         operationId,
         workspaceId,
         envelopeId: envelope.envelopeId,
-        factCid: String(factBlock.cid),
+        factCid: String(factBlock["cid"]),
         status: "open",
         createdAt: envelope.createdAt
       });
@@ -898,39 +901,42 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       return envelope;
   }
 
+  async function replayEnvelope(id: unknown, kind: string, factId?: unknown): Promise<PactiumProofEnvelope> {
+    if (typeof id !== "string" || !id) throw new Error("Corrupt replay reference.");
+    const value = await storage.getProtocolObject(SCOPE_ENVELOPE, id, null);
+    const record = asRecord(value);
+    const head = asRecord(record["ledgerHead"]);
+    if (record["envelopeId"] !== id || record["envelopeType"] !== "pactium.proof-envelope"
+      || record["protocol"] !== PACTIUM_PROTOCOL || record["envelopeKind"] !== kind
+      || record["schema"] !== PACTIUM_SCHEMA_VERSION || typeof record["createdAt"] !== "string"
+      || typeof record["factId"] !== "string" || (factId !== undefined && record["factId"] !== factId)
+      || !Number.isSafeInteger(head["size"]) || Number(head["size"]) < 0 || !isSha256PrefixedHex(head["rootHash"])
+      || !Array.isArray(record["proofRefs"]) || !record["proofRefs"].every(ref => typeof ref?.proofType === "string")) {
+      throw new Error("Corrupt or missing replay envelope.");
+    }
+    return { ...(value as PactiumProofEnvelope), replayed: true, disposition: "replayed" };
+  }
+
   async function beginOperationIntent(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
     assertStructuredFactMode("beginOperationIntent");
     return runInLane(() => beginOperationIntentInLane(input));
   }
 
   async function appendOperationOutcomeInLane(input: PactiumRecord = {}): Promise<PactiumProofEnvelope> {
-      const intentId = safeText(input.intentId);
+      const intentId = safeText(input["intentId"]);
       if (!intentId) {
         throw new PactiumLifecycleError("intent_missing", "appendOperationOutcome requires intentId.");
       }
-      const openIntent = await storage.getProtocolObject(SCOPE_INTENT, intentId, null);
-      if (!openIntent) {
-        throw new PactiumLifecycleError("intent_missing", `Open intent not found: ${intentId}`);
-      }
-      const openRec = asRecord(openIntent);
-      const workspaceId = safeText(input.workspaceId, safeText(openRec.workspaceId, "default"));
-      const existingOutcome = await storage.getProtocolObject(SCOPE_OUTCOME, intentId, null);
-      const status = safeText(input.status, "succeeded");
+      const existingOutcome = await replayRecord(SCOPE_OUTCOME, intentId);
+      const status = safeText(input["status"], "succeeded");
       const resultDigest =
-        safeText(input.resultDigest) ||
-        protocolHash("operation.outcome", normalizeCanonicalValue(input.result ?? { intentId, status }));
+        safeText(input["resultDigest"]) ||
+        protocolHash("operation.outcome", normalizeCanonicalValue(input["result"] ?? { intentId, status }));
 
       if (existingOutcome) {
         const outRec = asRecord(existingOutcome);
-        if (input.idempotencyKey && outRec.resultDigest === resultDigest) {
-          const existingEnv = await storage.getProtocolObject(
-            SCOPE_ENVELOPE,
-            String(outRec.envelopeId),
-            null
-          );
-          if (existingEnv) {
-            return { ...(existingEnv as PactiumProofEnvelope), replayed: true, disposition: "replayed" };
-          }
+        if (input["idempotencyKey"] && outRec["resultDigest"] === resultDigest) {
+          return replayEnvelope(outRec["envelopeId"], "operation.outcome", outRec["outcomeId"]);
         }
         throw new PactiumLifecycleError(
           "terminal_outcome_exists",
@@ -938,10 +944,16 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         );
       }
 
+      const openIntent = await storage.getProtocolObject(SCOPE_INTENT, intentId, null);
+      if (!openIntent) {
+        throw new PactiumLifecycleError("intent_missing", `Open intent not found: ${intentId}`);
+      }
+      const openRec = asRecord(openIntent);
+      const workspaceId = safeText(input["workspaceId"], safeText(openRec["workspaceId"], "default"));
       const currentHead = await ledger.head();
       const ws = await loadWorkspace(workspaceId);
-      if (input.appendCondition) {
-        await assertAppendCondition(asRecord(input.appendCondition), {
+      if (input["appendCondition"]) {
+        await assertAppendCondition(asRecord(input["appendCondition"]), {
           phase: "outcome",
           currentHead: asRecord(currentHead),
           workspace: ws,
@@ -950,7 +962,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         });
       }
 
-      const outcomeId = safeText(input.outcomeId) || createId("outcome", { intentId, status, resultDigest });
+      const outcomeId = safeText(input["outcomeId"]) || createId("outcome", { intentId, status, resultDigest });
       const fact = normalizeCanonicalValue({
         protocol: PACTIUM_PROTOCOL,
         factType: "operation.outcome",
@@ -959,7 +971,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         workspaceId,
         status,
         resultDigest,
-        createdAt: safeText(input.createdAt) || nowIso()
+        createdAt: safeText(input["createdAt"]) || nowIso()
       });
       const factBlock = await storage.putBlock(fact, { kind: "operation-fact" });
       const factHash = protocolHash("operation.outcome", fact);
@@ -968,32 +980,32 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         factType: "operation.outcome",
         factId: outcomeId,
         intentId,
-        factCid: String(factBlock.cid),
+        factCid: String(factBlock["cid"]),
         factHash,
         workspaceId
       });
       const wsUpdate = await updateWorkspace(
         workspaceId,
-        String(appended.entry.eventId),
-        String(factBlock.cid),
-        asArray<PactiumRecord>(input.stateMutations)
+        String(appended.entry["eventId"]),
+        String(factBlock["cid"]),
+        asArray<PactiumRecord>(input["stateMutations"])
       );
       const proofRefs = [
-        await createProofRef(storage, appended.inclusionProof as unknown as PactiumRecord),
+        await createProofRef(storage, { ...appended.inclusionProof }),
         await createProofRef(storage, wsUpdate.membershipProof),
         ...(await Promise.all(wsUpdate.stateProofs.map((p) => createProofRef(storage, p))))
       ];
-      const extensions = await materializeExtensions(asArray<PactiumRecord>(input.extensions));
+      const extensions = await materializeExtensions(asArray<PactiumRecord>(input["extensions"]));
 
       const envelope = finalizeEnvelope({
         envelopeKind: "operation.outcome",
         factType: "operation.outcome",
         factId: outcomeId,
-        factRef: { cid: String(factBlock.cid), factHash, eventId: String(appended.entry.eventId), intentId },
+        factRef: { cid: String(factBlock["cid"]), factHash, eventId: String(appended.entry["eventId"]), intentId },
         ledgerHead: appended.head,
         proofRefs,
         extensions,
-        relatedEnvelopeIds: [safeText(openRec.envelopeId)].filter(Boolean),
+        relatedEnvelopeIds: [safeText(openRec["envelopeId"])].filter(Boolean),
         replayed: false,
         disposition: "recorded"
       });
@@ -1006,7 +1018,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         status,
         resultDigest,
         envelopeId: envelope.envelopeId,
-        factCid: String(factBlock.cid),
+        factCid: String(factBlock["cid"]),
         createdAt: envelope.createdAt
       });
       if (storage.deleteProtocolObject) {
@@ -1030,50 +1042,36 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       finalizeEnvelopeExtensions?: ((envelope: PactiumProofEnvelope) => unknown | Promise<unknown>) | null;
     } = {}
   ) {
-      const workspaceId = safeText(input.workspaceId, "default");
-      const operationId = safeText(input.operationId, createId("op", { workspaceId, at: nowIso() }));
+      const workspaceId = safeText(input["workspaceId"], "default");
+      const operationId = safeText(input["operationId"], createId("op", { workspaceId, at: nowIso() }));
       const profile = input.profile === "on-change" ? "on-change" : "receipt";
       const resultDigest =
-        safeText(input.resultDigest) ||
-        protocolHash("operation.receipt.result", normalizeCanonicalValue(input.result ?? { operationId }));
+        safeText(input["resultDigest"]) ||
+        protocolHash("operation.receipt.result", normalizeCanonicalValue(input["result"] ?? { operationId }));
       const receiptId =
-        safeText(input.receiptId) ||
-        createId("receipt", { workspaceId, operationId, resultDigest, idempotencyKey: safeText(input.idempotencyKey) });
+        safeText(input["receiptId"]) ||
+        createId("receipt", { workspaceId, operationId, resultDigest, idempotencyKey: safeText(input["idempotencyKey"]) });
 
       if (profile === "on-change" && input.changeKey) {
         const digest =
           safeText(input.changeDigest) ||
           protocolHash("operation.receipt.change", normalizeCanonicalValue({ resultDigest, operationId }));
-        const prevChange = await storage.getProtocolObject(
-          SCOPE_RECEIPT_CHANGE,
-          `${workspaceId}:${input.changeKey}`,
-          null
-        );
-        if (prevChange && asRecord(prevChange).changeDigest === digest) {
+        const prevChange = await replayRecord(SCOPE_RECEIPT_CHANGE, `${workspaceId}:${input.changeKey}`);
+        if (prevChange && asRecord(prevChange)["changeDigest"] === digest) {
           const prevRec = asRecord(prevChange);
+          await replayEnvelope(prevRec["envelopeId"], "operation.receipt", prevRec["receiptId"]);
           return {
             protocol: PACTIUM_PROTOCOL,
             disposition: "unchanged" as const,
-            envelopeId: safeText(prevRec.envelopeId),
-            receiptId: safeText(prevRec.receiptId)
+            envelopeId: safeText(prevRec["envelopeId"]),
+            receiptId: safeText(prevRec["receiptId"])
           };
         }
       }
 
-      const existing = await storage.getProtocolObject(SCOPE_RECEIPT, receiptId, null);
+      const existing = await replayRecord(SCOPE_RECEIPT, receiptId);
       if (existing) {
-        const existingEnv = await storage.getProtocolObject(
-          SCOPE_ENVELOPE,
-          String(asRecord(existing).envelopeId),
-          null
-        );
-        if (existingEnv) {
-          return {
-            ...(existingEnv as PactiumProofEnvelope),
-            replayed: true,
-            disposition: "replayed" as const
-          };
-        }
+        return replayEnvelope(asRecord(existing)["envelopeId"], "operation.receipt", receiptId);
       }
 
       const fact = normalizeCanonicalValue({
@@ -1084,7 +1082,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         workspaceId,
         resultDigest,
         subjectHash: subjectHashOf(input),
-        createdAt: safeText(input.createdAt) || nowIso()
+        createdAt: safeText(input["createdAt"]) || nowIso()
       });
       const factBlock = await storage.putBlock(fact, { kind: "operation-fact" });
       const factHash = protocolHash("operation.receipt", fact);
@@ -1092,28 +1090,28 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
       const appended = await ledger.append({
         factType: "operation.receipt",
         factId: receiptId,
-        factCid: String(factBlock.cid),
+        factCid: String(factBlock["cid"]),
         factHash,
         workspaceId
       });
       const wsUpdate = await updateWorkspace(
         workspaceId,
-        String(appended.entry.eventId),
-        String(factBlock.cid),
-        asArray<PactiumRecord>(input.stateMutations)
+        String(appended.entry["eventId"]),
+        String(factBlock["cid"]),
+        asArray<PactiumRecord>(input["stateMutations"])
       );
       const proofRefs = [
-        await createProofRef(storage, appended.inclusionProof as unknown as PactiumRecord),
+        await createProofRef(storage, { ...appended.inclusionProof }),
         await createProofRef(storage, wsUpdate.membershipProof),
         ...(await Promise.all(wsUpdate.stateProofs.map((p) => createProofRef(storage, p))))
       ];
-      let extensions = await materializeExtensions(asArray<PactiumRecord>(input.extensions));
+      let extensions = await materializeExtensions(asArray<PactiumRecord>(input["extensions"]));
 
       let envelope = finalizeEnvelope({
         envelopeKind: "operation.receipt",
         factType: "operation.receipt",
         factId: receiptId,
-        factRef: { cid: String(factBlock.cid), factHash, eventId: String(appended.entry.eventId) },
+        factRef: { cid: String(factBlock["cid"]), factHash, eventId: String(appended.entry["eventId"]) },
         ledgerHead: appended.head,
         proofRefs,
         extensions,
@@ -1147,7 +1145,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
         operationId,
         workspaceId,
         envelopeId: envelope.envelopeId,
-        factCid: String(factBlock.cid),
+        factCid: String(factBlock["cid"]),
         resultDigest,
         createdAt: envelope.createdAt
       });
@@ -1293,7 +1291,7 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     async getLedgerCursor(input: PactiumRecord = {}) {
       await storage.initialize();
       const head = await ledger.head();
-      const position = input.position !== undefined ? Number(input.position) : head.size;
+      const position = input["position"] !== undefined ? Number(input["position"]) : head.size;
       const cursor = createTrackingCursor({
         scope: "ledger",
         position,
@@ -1304,10 +1302,10 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
 
     async getWorkspaceCursor(input: PactiumRecord = {}) {
       await storage.initialize();
-      const workspaceId = safeText(input.workspaceId, "default");
+      const workspaceId = safeText(input["workspaceId"], "default");
       const ws = await loadWorkspace(workspaceId);
       const head = await ledger.head();
-      const position = input.position !== undefined ? Number(input.position) : ws.nextOrdinal;
+      const position = input["position"] !== undefined ? Number(input["position"]) : ws.nextOrdinal;
       const cursor = createTrackingCursor({
         scope: "workspace",
         workspaceId,
@@ -1320,23 +1318,23 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
 
     verifyCursor(cursor: PactiumRecord, context: PactiumRecord = {}) {
       return verifyTrackingCursor(cursor, {
-        head: asRecord(context.head),
-        orderRoot: safeText(context.orderRoot)
+        head: asRecord(context["head"]),
+        orderRoot: safeText(context["orderRoot"])
       });
     },
 
     advanceTrustedHead(input: PactiumRecord = {}) {
-      const rawNewHead = input.newHead;
+      const rawNewHead = input["newHead"];
       if (rawNewHead !== undefined) {
         const rec = rawNewHead && typeof rawNewHead === "object" && !Array.isArray(rawNewHead)
           ? (rawNewHead as PactiumRecord)
           : null;
         if (
           rec === null ||
-          !Number.isSafeInteger(rec.size) ||
-          Number(rec.size) < 0 ||
-          typeof rec.rootHash !== "string" ||
-          rec.rootHash.length === 0
+          !Number.isSafeInteger(rec["size"]) ||
+          Number(rec["size"]) < 0 ||
+          typeof rec["rootHash"] !== "string" ||
+          rec["rootHash"].length === 0
         ) {
           return {
             protocol: PACTIUM_PROTOCOL,
@@ -1380,8 +1378,8 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
 
     async proveWorkspaceMembership(input: PactiumRecord = {}) {
       await storage.initialize();
-      const workspaceId = safeText(input.workspaceId, "default");
-      const eventId = safeText(input.ledgerEventId);
+      const workspaceId = safeText(input["workspaceId"], "default");
+      const eventId = safeText(input["ledgerEventId"]);
       const ws = await loadWorkspace(workspaceId);
       const proof = await indexEngine.prove(ws.membershipRoot, eventId);
       return {

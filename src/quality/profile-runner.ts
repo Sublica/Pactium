@@ -39,17 +39,17 @@ export async function runPactiumQualityGateProfile(options: {
     const idx = await engine.createIndex(entries);
     const memberCount = Math.min(operations, Number(options.membershipProofs ?? 20));
     for (let i = 0; i < memberCount; i += 1) {
-      const p = await engine.prove(String(idx.root), entries[i]!.key);
+      const p = await engine.prove(String(idx["root"]), entries[i]!.key);
       if (!engine.verifyProof(p)) throw new Error(`Membership proof failed at ${i}`);
     }
     const nonMemberCount = Number(options.nonMembershipProofs ?? 20);
     for (let i = 0; i < nonMemberCount; i += 1) {
-      const p = await engine.prove(String(idx.root), `missing:${String(i).padStart(6, "0")}`);
+      const p = await engine.prove(String(idx["root"]), `missing:${String(i).padStart(6, "0")}`);
       if (!engine.verifyProof(p)) throw new Error(`Non-membership proof failed at ${i}`);
     }
     if (options.requireDiff) {
-      const updated = await engine.put(String(idx.root), "k:diff-added", { valueRef: "ref:diff" });
-      const diff = await engine.diff(String(idx.root), String(updated.root));
+      const updated = await engine.put(String(idx["root"]), "k:diff-added", { valueRef: "ref:diff" });
+      const diff = await engine.diff(String(idx["root"]), String(updated["root"]));
       if (diff.length !== 1) throw new Error("Index diff failed.");
     }
     return { protocol: PACTIUM_PROTOCOL, profile, ok: true, operations, elapsedMs: Date.now() - startedAt };
@@ -84,7 +84,7 @@ export async function runPactiumQualityGateProfile(options: {
         report(i + 1);
       }
       const doctor = await pactium.doctor({ rebuild: true });
-      if (!doctor.ok) throw new Error("Recovery doctor check failed.");
+      if (!doctor["ok"]) throw new Error("Recovery doctor check failed.");
     } else {
       for (let i = 0; i < operations; i += 1) {
         await pactium.recordOperation({

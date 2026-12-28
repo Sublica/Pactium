@@ -16,7 +16,7 @@ export class PactiumCborError extends Error {
 }
 
 function isWellFormedUnicode(value: string): boolean {
-  const candidate = value as unknown as { isWellFormed?: () => boolean };
+  const candidate = value as string & { isWellFormed?: () => boolean };
   if (typeof candidate.isWellFormed === "function") {
     return candidate.isWellFormed();
   }

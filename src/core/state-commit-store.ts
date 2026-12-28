@@ -87,10 +87,10 @@ export function createStateCommitStore(options: {
       }
 
       const prevRootRecord = asRecord(await storage.getProtocolObject(scopes.stateRoot, namespace, null));
-      const prevRoot = safeText(prevRootRecord.root);
+      const prevRoot = safeText(prevRootRecord["root"]);
       const nextIndex = await indexEngine.mutate(prevRoot, [...input.mutations], { domain: namespace });
       const createdAt = input.createdAt ?? nowIso();
-      const commitId = makeCommitId({ namespace, prevRoot, nextRoot: nextIndex.root });
+      const commitId = makeCommitId({ namespace, prevRoot, nextRoot: nextIndex["root"] });
       const details = normalizeCanonicalValue({
         mutations: asArray(input.mutations),
         evidence: asRecord(input.evidence),
@@ -104,8 +104,8 @@ export function createStateCommitStore(options: {
           commitId,
           namespace,
           prevRoot,
-          nextRoot: String(nextIndex.root),
-          nextRootHash: String(nextIndex.rootHash),
+          nextRoot: String(nextIndex["root"]),
+          nextRootHash: String(nextIndex["rootHash"]),
           commitDetailsHash
         },
         createdAt
@@ -116,8 +116,8 @@ export function createStateCommitStore(options: {
         commitId,
         namespace,
         prevRoot,
-        nextRoot: String(nextIndex.root),
-        nextRootHash: String(nextIndex.rootHash),
+        nextRoot: String(nextIndex["root"]),
+        nextRootHash: String(nextIndex["rootHash"]),
         eventId: event.eventId,
         eventHash: event.eventHash,
         commitDetailsHash,
@@ -129,8 +129,8 @@ export function createStateCommitStore(options: {
       await storage.putProtocolObject(scopes.stateCommit, commitId, commitRecord);
       await storage.putProtocolObject(scopes.stateCommitEventIndex, commitId, event.eventId);
       await storage.putProtocolObject(scopes.stateRoot, namespace, {
-        root: String(nextIndex.root),
-        rootHash: String(nextIndex.rootHash),
+        root: String(nextIndex["root"]),
+        rootHash: String(nextIndex["rootHash"]),
         commitId,
         updatedAt: createdAt
       });
@@ -158,32 +158,32 @@ export function createStateCommitStore(options: {
     ) {
       return { ok: false, error: "commit_event_unverifiable" };
     }
-    const event = await eventLog.getEventById(safeText(commit.eventId));
+    const event = await eventLog.getEventById(safeText(commit["eventId"]));
     if (!event) return { ok: false, error: "commit_event_missing" };
-    const payload = asRecord(event.payload);
+    const payload = asRecord(event["payload"]);
     if (
-      payload.commitId !== commit.commitId ||
-      payload.nextRoot !== commit.nextRoot ||
-      payload.prevRoot !== commit.prevRoot
+      payload["commitId"] !== commit["commitId"] ||
+      payload["nextRoot"] !== commit["nextRoot"] ||
+      payload["prevRoot"] !== commit["prevRoot"]
     ) {
       return { ok: false, error: "commit_event_mismatch" };
     }
-    const namespace = safeText(commit.namespace, "default");
+    const namespace = safeText(commit["namespace"], "default");
     const eventCheck =
       !opts.fullPartitionAudit && typeof eventLog.verifyEvent === "function"
-        ? await eventLog.verifyEvent(namespace, Number(event.seq))
+        ? await eventLog.verifyEvent(namespace, Number(event["seq"]))
         : await eventLog.verifyPartition(namespace);
     if (!eventCheck.ok) {
       return { ok: false, error: eventCheck.error || "event_partition_invalid" };
     }
     const expectedDetailsHash = protocolHash("state.commit", {
-      mutations: asArray(commit.mutations),
-      evidence: asRecord(commit.evidence),
-      createdAt: commit.createdAt
+      mutations: asArray(commit["mutations"]),
+      evidence: asRecord(commit["evidence"]),
+      createdAt: commit["createdAt"]
     });
     const detailsAuthenticated =
-      typeof payload.commitDetailsHash === "string" && payload.commitDetailsHash === expectedDetailsHash;
-    if (typeof payload.commitDetailsHash === "string" && !detailsAuthenticated) {
+      typeof payload["commitDetailsHash"] === "string" && payload["commitDetailsHash"] === expectedDetailsHash;
+    if (typeof payload["commitDetailsHash"] === "string" && !detailsAuthenticated) {
       return { ok: false, error: "commit_details_hash_mismatch", detailsAuthenticated: false };
     }
     return { ok: true, commit, detailsAuthenticated };

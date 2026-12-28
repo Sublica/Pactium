@@ -49,6 +49,7 @@ export interface PactiumHttpServerStartOptions extends PactiumHttpServerOptions 
 export interface PactiumHttpServerStartResult {
   readonly protocol: typeof PACTIUM_HTTP_PROTOCOL;
   readonly server: http.Server;
+  close(): Promise<void>;
   readonly host: string;
   readonly port: number;
   readonly maxBodyBytes: number;
@@ -87,6 +88,8 @@ function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): 
   res.end(payload);
 }
 
+const shutdown = new WeakMap<http.Server, Promise<void>>();
+
 export function createPactiumHttpServer(options: PactiumHttpServerOptions = {}): http.Server {
   const ownedPactium = !options.pactium;
   const pactium =
@@ -123,13 +126,13 @@ export function createPactiumHttpServer(options: PactiumHttpServerOptions = {}):
       }
       if (method === "POST" && pathname === "/verify/envelope") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const result = await verifyProofEnvelope(body.envelope as PactiumProofEnvelope, body.options as PactiumRecord);
+        const result = await verifyProofEnvelope(body["envelope"] as PactiumProofEnvelope, body["options"] as PactiumRecord);
         sendJson(res, result.ok ? 200 : 422, result);
         return;
       }
       if (method === "POST" && pathname === "/verify/bundle") {
         const body = await readJsonBody(req, maxBodyBytes);
-        const result = await verifyProofBundle(body.bundle as PactiumProofBundle, body.options as PactiumRecord);
+        const result = await verifyProofBundle(body["bundle"] as PactiumProofBundle, body["options"] as PactiumRecord);
         sendJson(res, result.ok ? 200 : 422, result);
         return;
       }
@@ -177,7 +180,9 @@ export function createPactiumHttpServer(options: PactiumHttpServerOptions = {}):
 
   if (ownedPactium) {
     server.on("close", () => {
-      void pactium.close();
+      const closing = Promise.resolve().then(() => pactium.close());
+      shutdown.set(server, closing);
+      void closing.catch(() => process.emitWarning("Pactium storage shutdown failed"));
     });
   }
 
@@ -200,11 +205,20 @@ export async function startPactiumHttpServer(
     });
   });
 
+  let closing: Promise<void> | undefined;
+  function close(): Promise<void> {
+    closing ??= new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+    }).then(() => shutdown.get(server));
+    return closing;
+  }
+
   const addr = server.address();
   const actualPort = typeof addr === "object" && addr ? addr.port : port;
   return {
     protocol: PACTIUM_HTTP_PROTOCOL,
     server,
+    close,
     host,
     port: actualPort,
     maxBodyBytes,

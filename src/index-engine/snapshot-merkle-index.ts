@@ -17,7 +17,7 @@ import type {
 import { asArray, asRecord, safeText } from "../shared/records.js";
 
 const MIN_CHUNK_ENTRIES = 32;
-const TARGET_CHUNK_ENTRIES = 64;
+
 const MAX_CHUNK_ENTRIES = 128;
 const BOUNDARY_MASK = 63;
 
@@ -129,10 +129,10 @@ function normalizeKey(value: unknown): string {
 function normalizeEntries(rawEntries: readonly PactiumRecord[]): IndexLeafEntry[] {
   const dedup = new Map<string, IndexLeafEntry>();
   for (const raw of rawEntries) {
-    const key = normalizeKey(raw.key);
+    const key = normalizeKey(raw["key"]);
     if (!key) continue;
-    const valueRef = safeText(raw.valueRef);
-    const valueHash = safeText(raw.valueHash) || protocolHash("block", normalizeCanonicalValue(raw.value ?? valueRef));
+    const valueRef = safeText(raw["valueRef"]);
+    const valueHash = safeText(raw["valueHash"]) || protocolHash("block", normalizeCanonicalValue(raw["value"] ?? valueRef));
     dedup.set(key, { key, valueRef, valueHash });
   }
   return [...dedup.values()].sort((a, b) => compareKey(a.key, b.key));
@@ -334,40 +334,40 @@ export function verifyIndexProof(
   proof: PactiumRecord,
   _context: PactiumIndexProofContext = {}
 ): boolean {
-  if (!proof || proof.protocol !== PACTIUM_PROTOCOL || proof.engine !== PACTIUM_INDEX_ENGINE) {
+  if (!proof || proof["protocol"] !== PACTIUM_PROTOCOL || proof["engine"] !== PACTIUM_INDEX_ENGINE) {
     return false;
   }
-  const domain = safeText(proof.domain);
-  const rootHash = safeText(proof.rootHash);
-  const proofType = safeText(proof.proofType);
+  const domain = safeText(proof["domain"]);
+  const rootHash = safeText(proof["rootHash"]);
+  const proofType = safeText(proof["proofType"]);
   if (!domain || !rootHash) return false;
 
   if (proofType === PACTIUM_PROOF_TYPES.indexMembership) {
-    const key = normalizeKey(proof.key);
+    const key = normalizeKey(proof["key"]);
     if (!key) return false;
-    const entry = asRecord(proof.entry);
-    const pathNodes = asArray<PactiumRecord>(proof.path);
+    const entry = asRecord(proof["entry"]);
+    const pathNodes = asArray<PactiumRecord>(proof["path"]);
     const verified = verifyAndParseProllyPath(pathNodes, rootHash, domain);
     if (!verified || verified.leafEntries.length === 0) return false;
     if (compareKey(verified.leafStartKey, key) > 0 || compareKey(key, verified.leafEndKey) > 0) {
       return false;
     }
     return verified.leafEntries.some(
-      (e) => e.key === key && e.valueRef === entry.valueRef && e.valueHash === entry.valueHash
+      (e) => e.key === key && e.valueRef === entry["valueRef"] && e.valueHash === entry["valueHash"]
     );
   }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexNonMembership) {
-    const key = normalizeKey(proof.key);
+    const key = normalizeKey(proof["key"]);
     if (!key) return false;
-    if (proof.empty === true) {
+    if (proof["empty"] === true) {
       return (
         rootHash === computeLeafNodeHash(domain, []) &&
-        safeText(proof.leftKey) === "" &&
-        safeText(proof.rightKey) === ""
+        safeText(proof["leftKey"]) === "" &&
+        safeText(proof["rightKey"]) === ""
       );
     }
-    const boundaryPaths = asArray<PactiumRecord[]>(proof.boundaryPaths);
+    const boundaryPaths = asArray<PactiumRecord[]>(proof["boundaryPaths"]);
     if (boundaryPaths.length !== 1 && boundaryPaths.length !== 2) return false;
 
     const verifiedPaths: VerifiedProllyPath[] = [];
@@ -415,29 +415,30 @@ export function verifyIndexProof(
       derivedRightKey = rightPath.leafStartKey;
     }
 
-    if (proof.leftKey !== undefined && safeText(proof.leftKey) !== derivedLeftKey) return false;
-    if (proof.rightKey !== undefined && safeText(proof.rightKey) !== derivedRightKey) return false;
+    if (proof["leftKey"] !== undefined && safeText(proof["leftKey"]) !== derivedLeftKey) return false;
+    if (proof["rightKey"] !== undefined && safeText(proof["rightKey"]) !== derivedRightKey) return false;
     return true;
   }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexMembershipMultiproof) {
-    const proofs = asArray<PactiumRecord>(proof.proofs);
+    if (!Array.isArray(proof["proofs"])) return false;
+    const proofs = proof["proofs"];
     return proofs.every(
-      (p) => safeText(p.rootHash) === rootHash && safeText(p.domain) === domain && verifyIndexProof(p)
+      (p) => p?.proofType === PACTIUM_PROOF_TYPES.indexMembership && safeText(p["rootHash"]) === rootHash && safeText(p["domain"]) === domain && verifyIndexProof(p)
     );
   }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexRange) {
-    const paths = asArray<PactiumRecord[]>(proof.paths);
-    const rawItems = asArray<PactiumRecord>(proof.items);
-    const min = normalizeKey(proof.min ?? proof.startKey);
-    const max = normalizeKey(proof.max ?? proof.endKey);
-    const after = normalizeKey(proof.after);
-    const hasLimit = proof.limit !== undefined && proof.limit !== null;
-    const limit = hasLimit ? Number(proof.limit) : undefined;
+    const paths = asArray<PactiumRecord[]>(proof["paths"]);
+    const rawItems = asArray<PactiumRecord>(proof["items"]);
+    const min = normalizeKey(proof["min"] ?? proof["startKey"]);
+    const max = normalizeKey(proof["max"] ?? proof["endKey"]);
+    const after = normalizeKey(proof["after"]);
+    const hasLimit = proof["limit"] !== undefined && proof["limit"] !== null;
+    const limit = hasLimit ? Number(proof["limit"]) : undefined;
     if (hasLimit && (!Number.isSafeInteger(limit) || limit! < 0)) return false;
 
-    if (proof.empty === true) {
+    if (proof["empty"] === true) {
       return rootHash === computeLeafNodeHash(domain, []) && rawItems.length === 0 && paths.length === 0;
     }
     if (paths.length === 0) return false;
@@ -492,9 +493,9 @@ export function verifyIndexProof(
       const actual = asRecord(rawItems[i]);
       const expected = expectedItems[i]!;
       if (
-        actual.key !== expected.key ||
-        actual.valueRef !== expected.valueRef ||
-        actual.valueHash !== expected.valueHash
+        actual["key"] !== expected.key ||
+        actual["valueRef"] !== expected.valueRef ||
+        actual["valueHash"] !== expected.valueHash
       ) {
         return false;
       }
@@ -518,15 +519,15 @@ export function createVerifiableIndexEngine(options: {
       kind: `index-node:${node.domain}`,
       refs
     });
-    return { ...node, cid: String(block.cid) };
+    return { ...node, cid: String(block["cid"]) };
   }
 
   async function readNode(rootCid: string): Promise<PactiumRecord> {
     const block = await storage.getBlock(rootCid);
-    if (!block || !block.value) {
+    if (!block || !block["value"]) {
       throw new Error(`Prolly index node not found: ${rootCid}`);
     }
-    return { ...asRecord(block.value), cid: rootCid };
+    return { ...asRecord(block["value"]), cid: rootCid };
   }
 
   async function buildTree(
@@ -645,14 +646,14 @@ export function createVerifiableIndexEngine(options: {
 
   async function collectAllEntries(rootCid: string): Promise<{ domain: string; entries: IndexLeafEntry[] }> {
     const rootNode = await readNode(rootCid);
-    const domain = safeText(rootNode.domain, defaultDomain);
+    const domain = safeText(rootNode["domain"], defaultDomain);
     const entries: IndexLeafEntry[] = [];
     async function walkNode(node: PactiumRecord): Promise<void> {
-      if (Number(node.level) === 0) {
-        for (const e of asArray<IndexLeafEntry>(node.entries)) entries.push(e);
+      if (Number(node["level"]) === 0) {
+        for (const e of asArray<IndexLeafEntry>(node["entries"])) entries.push(e);
         return;
       }
-      for (const child of asArray<{ cid: string }>(node.children)) {
+      for (const child of asArray<{ cid: string }>(node["children"])) {
         await walkNode(await readNode(child.cid));
       }
     }
@@ -666,13 +667,13 @@ export function createVerifiableIndexEngine(options: {
   ): Promise<{ domain: string; rootHash: string; path: PactiumRecord[] }> {
     const chain: PactiumRecord[] = [];
     let current = await readNode(rootCid);
-    const domain = safeText(current.domain, defaultDomain);
-    const rootHash = safeText(current.nodeHash);
+    const domain = safeText(current["domain"], defaultDomain);
+    const rootHash = safeText(current["nodeHash"]);
 
     while (true) {
       chain.push(current);
-      if (Number(current.level) === 0) break;
-      const children = asArray<{ startKey: string; endKey: string; cid: string }>(current.children);
+      if (Number(current["level"]) === 0) break;
+      const children = asArray<{ startKey: string; endKey: string; cid: string }>(current["children"]);
       let chosen = children[children.length - 1]!;
       for (const child of children) {
         if (compareKey(targetKey, child.endKey) <= 0) {
@@ -694,8 +695,8 @@ export function createVerifiableIndexEngine(options: {
     for (let i = 1; i < currentPath.length; i += 1) {
       const parent = currentPath[i]!;
       const child = currentPath[i - 1]!;
-      const children = asArray<ProllyChildRef>(parent.children);
-      const idx = children.findIndex((c) => c.nodeHash === child.nodeHash);
+      const children = asArray<ProllyChildRef>(parent["children"]);
+      const idx = children.findIndex((c) => c.nodeHash === child["nodeHash"]);
       if (idx < 0) return null;
       const nextIdx = idx + direction;
       if (nextIdx >= 0 && nextIdx < children.length) {
@@ -703,8 +704,8 @@ export function createVerifiableIndexEngine(options: {
         let node = await readNode(children[nextIdx]!.cid);
         while (true) {
           lowerChain.push(node);
-          if (Number(node.level) === 0) break;
-          const nextChildren = asArray<ProllyChildRef>(node.children);
+          if (Number(node["level"]) === 0) break;
+          const nextChildren = asArray<ProllyChildRef>(node["children"]);
           const pick = direction === -1 ? nextChildren[nextChildren.length - 1]! : nextChildren[0]!;
           node = await readNode(pick.cid);
         }
@@ -717,16 +718,16 @@ export function createVerifiableIndexEngine(options: {
   async function readNodeTyped(cid: string): Promise<ProllyNode> {
     const raw = await readNode(cid);
     return {
-      protocol: safeText(raw.protocol, PACTIUM_PROTOCOL),
-      engine: safeText(raw.engine, PACTIUM_INDEX_ENGINE),
-      domain: safeText(raw.domain, defaultDomain),
-      level: Number(raw.level ?? 0),
-      ...(raw.entries !== undefined ? { entries: asArray<IndexLeafEntry>(raw.entries) } : {}),
-      ...(raw.children !== undefined ? { children: asArray<ProllyChildRef>(raw.children) } : {}),
-      startKey: safeText(raw.startKey),
-      endKey: safeText(raw.endKey),
-      count: Number(raw.count ?? 0),
-      nodeHash: safeText(raw.nodeHash),
+      protocol: safeText(raw["protocol"], PACTIUM_PROTOCOL),
+      engine: safeText(raw["engine"], PACTIUM_INDEX_ENGINE),
+      domain: safeText(raw["domain"], defaultDomain),
+      level: Number(raw["level"] ?? 0),
+      ...(raw["entries"] !== undefined ? { entries: asArray<IndexLeafEntry>(raw["entries"]) } : {}),
+      ...(raw["children"] !== undefined ? { children: asArray<ProllyChildRef>(raw["children"]) } : {}),
+      startKey: safeText(raw["startKey"]),
+      endKey: safeText(raw["endKey"]),
+      count: Number(raw["count"] ?? 0),
+      nodeHash: safeText(raw["nodeHash"]),
       cid
     };
   }
@@ -1121,7 +1122,7 @@ export function createVerifiableIndexEngine(options: {
   }
 
   async function createIndex(entriesInput: PactiumRecord[] = [], opts: PactiumRecord = {}) {
-    const domain = safeText(opts.domain, defaultDomain);
+    const domain = safeText(opts["domain"], defaultDomain);
     const entries = normalizeEntries(entriesInput);
     const built = await buildTree(entries, domain);
     return {
@@ -1142,14 +1143,14 @@ export function createVerifiableIndexEngine(options: {
     await storage.initialize();
     const dedup = new Map<string, NormalizedMutation>();
     for (const m of mutations) {
-      const key = normalizeKey(m.key);
+      const key = normalizeKey(m["key"]);
       if (!key) continue;
-      if (m.op === "delete" || m.action === "delete" || m.deleted === true) {
+      if (m["op"] === "delete" || m["action"] === "delete" || m["deleted"] === true) {
         dedup.set(key, { op: "delete", key });
       } else {
-        const valueRef = safeText(m.valueRef);
+        const valueRef = safeText(m["valueRef"]);
         const valueHash =
-          safeText(m.valueHash) || protocolHash("block", normalizeCanonicalValue(m.value ?? valueRef));
+          safeText(m["valueHash"]) || protocolHash("block", normalizeCanonicalValue(m["value"] ?? valueRef));
         dedup.set(key, { op: "put", key, entry: { key, valueRef, valueHash } });
       }
     }
@@ -1158,11 +1159,11 @@ export function createVerifiableIndexEngine(options: {
       const entries = [...dedup.values()]
         .filter((m): m is NormalizedMutation & { entry: IndexLeafEntry } => m.op === "put" && Boolean(m.entry))
         .map((m) => m.entry);
-      return createIndex(entries as unknown as PactiumRecord[], { domain: safeText(opts.domain, defaultDomain) });
+      return createIndex(entries.map(entry => ({ ...entry })), { domain: safeText(opts["domain"], defaultDomain) });
     }
 
     let currentRoot = await readNodeTyped(rootCid);
-    const domain = safeText(opts.domain, currentRoot.domain || defaultDomain);
+    const domain = safeText(opts["domain"], currentRoot.domain || defaultDomain);
     if (dedup.size === 0) {
       return snapshotSummaryFromRoot(currentRoot, domain);
     }
@@ -1188,7 +1189,7 @@ export function createVerifiableIndexEngine(options: {
       else if (m.entry) map.set(m.key, m.entry);
     }
     const sorted = [...map.values()].sort((a, b) => compareKey(a.key, b.key));
-    return createIndex(sorted as unknown as PactiumRecord[], { domain });
+    return createIndex(sorted.map(entry => ({ ...entry })), { domain });
   }
 
   async function put(rootCid: string, key: string, value: unknown, opts: PactiumRecord = {}) {
@@ -1199,8 +1200,8 @@ export function createVerifiableIndexEngine(options: {
         {
           op: "put",
           key,
-          valueRef: safeText(rec.valueRef, typeof value === "string" ? value : ""),
-          valueHash: safeText(rec.valueHash),
+          valueRef: safeText(rec["valueRef"], typeof value === "string" ? value : ""),
+          valueHash: safeText(rec["valueHash"]),
           value
         }
       ],
@@ -1216,7 +1217,7 @@ export function createVerifiableIndexEngine(options: {
     if (!rootCid) return null;
     const normalized = normalizeKey(key);
     const { path } = await collectPathToKey(rootCid, normalized);
-    const entries = asArray<IndexLeafEntry>(path[0]!.entries);
+    const entries = asArray<IndexLeafEntry>(path[0]!["entries"]);
     const found = entries.find((e) => e.key === normalized);
     return found ? { ...found } : null;
   }
@@ -1224,7 +1225,7 @@ export function createVerifiableIndexEngine(options: {
   async function prove(rootCid: string, key: string, _opts: PactiumProofOptions = {}) {
     const normalizedKey = normalizeKey(key);
     const { domain, rootHash, path } = await collectPathToKey(rootCid, normalizedKey);
-    const entries = asArray<IndexLeafEntry>(path[0]!.entries);
+    const entries = asArray<IndexLeafEntry>(path[0]!["entries"]);
     const found = entries.find((e) => e.key === normalizedKey);
     if (found) {
       return {
@@ -1260,7 +1261,7 @@ export function createVerifiableIndexEngine(options: {
     if (compareKey(normalizedKey, firstKey) < 0) {
       const prevPath = await collectAdjacentLeafPath(path, -1);
       if (prevPath) {
-        const prevEntries = asArray<IndexLeafEntry>(prevPath[0]!.entries);
+        const prevEntries = asArray<IndexLeafEntry>(prevPath[0]!["entries"]);
         const leftKey = prevEntries[prevEntries.length - 1]!.key;
         return {
           protocol: PACTIUM_PROTOCOL,
@@ -1294,7 +1295,7 @@ export function createVerifiableIndexEngine(options: {
     if (compareKey(lastKey, normalizedKey) < 0) {
       const nextPath = await collectAdjacentLeafPath(path, 1);
       if (nextPath) {
-        const nextEntries = asArray<IndexLeafEntry>(nextPath[0]!.entries);
+        const nextEntries = asArray<IndexLeafEntry>(nextPath[0]!["entries"]);
         const rightKey = nextEntries[0]!.key;
         return {
           protocol: PACTIUM_PROTOCOL,
@@ -1352,8 +1353,8 @@ export function createVerifiableIndexEngine(options: {
     opts: PactiumProofOptions = {}
   ) {
     const rootNode = await readNode(rootCid);
-    const domain = safeText(rootNode.domain, defaultDomain);
-    const rootHash = safeText(rootNode.nodeHash);
+    const domain = safeText(rootNode["domain"], defaultDomain);
+    const rootHash = safeText(rootNode["nodeHash"]);
     const proofs = await Promise.all(keys.map((k) => prove(rootCid, k, opts)));
     return {
       protocol: PACTIUM_PROTOCOL,
@@ -1390,14 +1391,14 @@ export function createVerifiableIndexEngine(options: {
   ): Promise<PactiumRecord[]> {
     const normalizedPrefix = normalizeKey(keyPrefix);
     const all = await scan(rootCid, { after: opts.after, limit: Number.MAX_SAFE_INTEGER });
-    const matched = all.filter((e) => String(e.key).startsWith(normalizedPrefix));
+    const matched = all.filter((e) => String(e["key"]).startsWith(normalizedPrefix));
     return opts.limit !== undefined ? matched.slice(0, Number(opts.limit)) : matched;
   }
 
   async function proveRange(rootCid: string, opts: PactiumIndexScanOptions = {}) {
     const rootNode = await readNode(rootCid);
-    const domain = safeText(rootNode.domain, defaultDomain);
-    const rootHash = safeText(rootNode.nodeHash);
+    const domain = safeText(rootNode["domain"], defaultDomain);
+    const rootHash = safeText(rootNode["nodeHash"]);
     const min = normalizeKey(opts.min);
     const max = normalizeKey(opts.max);
     const after = normalizeKey(opts.after);
@@ -1410,7 +1411,7 @@ export function createVerifiableIndexEngine(options: {
       ...(hasLimit ? { limit } : {})
     };
 
-    if (Number(rootNode.count) === 0) {
+    if (Number(rootNode["count"]) === 0) {
       return {
         protocol: PACTIUM_PROTOCOL,
         engine: PACTIUM_INDEX_ENGINE,
@@ -1448,7 +1449,7 @@ export function createVerifiableIndexEngine(options: {
 
     const lower = after && (!min || compareKey(after, min) >= 0) ? after : min;
     let currentPath: PactiumRecord[] | null = (await collectPathToKey(rootCid, lower)).path;
-    const firstLeafEntries = asArray<IndexLeafEntry>(currentPath[0]!.entries);
+    const firstLeafEntries = asArray<IndexLeafEntry>(currentPath[0]!["entries"]);
     const firstLeafStartKey = firstLeafEntries[0]!.key;
     const leftCoveredByStart =
       (min !== "" && compareKey(firstLeafStartKey, min) <= 0) ||
@@ -1462,7 +1463,7 @@ export function createVerifiableIndexEngine(options: {
     let matchedCount = 0;
     while (currentPath) {
       paths.push(currentPath);
-      const leafEntries = asArray<IndexLeafEntry>(currentPath[0]!.entries);
+      const leafEntries = asArray<IndexLeafEntry>(currentPath[0]!["entries"]);
       for (const e of leafEntries) {
         if (min && compareKey(e.key, min) < 0) continue;
         if (max && compareKey(e.key, max) > 0) continue;

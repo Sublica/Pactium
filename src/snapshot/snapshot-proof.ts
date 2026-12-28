@@ -80,10 +80,10 @@ export function computeSnapshotTransitionHash(input: {
     input.nextLedgerSize !== undefined ||
     input.nextLedgerRootHash !== undefined
   ) {
-    payload.prevLedgerSize = input.prevLedgerSize;
-    payload.prevLedgerRootHash = input.prevLedgerRootHash;
-    payload.nextLedgerSize = input.nextLedgerSize;
-    payload.nextLedgerRootHash = input.nextLedgerRootHash;
+    payload["prevLedgerSize"] = input.prevLedgerSize;
+    payload["prevLedgerRootHash"] = input.prevLedgerRootHash;
+    payload["nextLedgerSize"] = input.nextLedgerSize;
+    payload["nextLedgerRootHash"] = input.nextLedgerRootHash;
   }
   return protocolHash("snapshot.transition", payload);
 }
@@ -214,12 +214,12 @@ export function verifySnapshotProof(
   proof: SnapshotProof,
   policy: ProofPolicyConfig,
   options: {
-    readonly expectedPrevStateRoot?: string;
+    readonly expectedPrevStateRoot?: string | undefined;
     readonly expectedPrevLedgerHead?: { readonly size: number; readonly rootHash: string };
     readonly expectedNextLedgerHead?: { readonly size: number; readonly rootHash: string };
     readonly requireSignedLedgerHeads?: boolean;
-    readonly deltas?: readonly SnapshotDeltaEntry[];
-    readonly now?: string;
+    readonly deltas?: readonly SnapshotDeltaEntry[] | undefined;
+    readonly now?: string | undefined;
     readonly verifyIndexProof?: (indexProof: Record<string, unknown>) => boolean;
   } = {}
 ): SnapshotVerificationResult {

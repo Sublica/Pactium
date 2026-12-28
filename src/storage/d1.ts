@@ -1,3 +1,4 @@
+import { parseBlockRefs } from "../shared/records.js";
 import { canonicalDecode, canonicalEncode, normalizeCanonicalValue } from "../canonical/jcs.js";
 import { PACTIUM_PROTOCOL, PACTIUM_SCHEMA_VERSION } from "../protocol/constants.js";
 import { cidForBytes } from "../protocol/hashing.js";
@@ -245,10 +246,10 @@ export function createD1StoragePort(
     const isRaw = value instanceof Uint8Array;
     const bytes = isRaw ? value : canonicalEncode(value);
     const cid = cidForBytes(bytes);
-    const refs = [...new Set(asArray<string>(opts.refs).map(String).filter(Boolean))].sort();
-    const kind = String(opts.kind || (isRaw ? "raw" : "canonical"));
-    const codec = String(opts.codec || (isRaw ? "raw-bytes" : "pactium-jcs"));
-    const createdAt = typeof opts.createdAt === "string" ? opts.createdAt : nowIso();
+    const refs = [...new Set(asArray<string>(opts["refs"]).map(String).filter(Boolean))].sort();
+    const kind = String(opts["kind"] || (isRaw ? "raw" : "canonical"));
+    const codec = String(opts["codec"] || (isRaw ? "raw-bytes" : "pactium-jcs"));
+    const createdAt = typeof opts["createdAt"] === "string" ? opts["createdAt"] : nowIso();
     const payloadB64 = encodeStandardBase64(bytes);
     const statement = db
       .prepare(
@@ -305,7 +306,7 @@ export function createD1StoragePort(
         .first<{ refs_json: string }>();
       if (!row) continue;
       reachable.add(cid);
-      for (const ref of JSON.parse(row.refs_json) as string[]) {
+      for (const ref of parseBlockRefs(row.refs_json)) {
         if (!reachable.has(ref)) queue.push(ref);
       }
     }
@@ -313,10 +314,11 @@ export function createD1StoragePort(
       return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
     }
     const all = await db
-      .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
-      .all<{ cid: string; kind: string; created_at: string }>();
+      .prepare(`SELECT cid, kind, created_at, refs_json FROM ${blocksTable}`)
+      .all<{ cid: string; kind: string; created_at: string; refs_json: string }>();
     const swept: string[] = [];
     const deleteStatements: D1PreparedStatementLike[] = [];
+    for (const row of all.results ?? []) parseBlockRefs(row.refs_json);
     for (const row of all.results ?? []) {
       if (reachable.has(row.cid)) continue;
       if (sweepKinds && !sweepKinds.has(row.kind)) continue;
@@ -376,7 +378,7 @@ export function createD1StoragePort(
       const { statement, meta } = buildPutBlockStatement(value, opts);
       const existing = await db
         .prepare(`SELECT cid, kind, codec, refs_json, byte_length, created_at FROM ${blocksTable} WHERE cid = ?`)
-        .bind(meta.cid)
+        .bind(meta["cid"])
         .first<{
           cid: string;
           kind: string;
@@ -390,7 +392,7 @@ export function createD1StoragePort(
           cid: existing.cid,
           kind: existing.kind,
           codec: existing.codec,
-          refs: JSON.parse(existing.refs_json),
+          refs: parseBlockRefs(existing.refs_json),
           byteLength: Number(existing.byte_length),
           createdAt: existing.created_at,
           existed: true
@@ -426,7 +428,7 @@ export function createD1StoragePort(
         cid: row.cid,
         kind: row.kind,
         codec: row.codec,
-        refs: JSON.parse(row.refs_json),
+        refs: parseBlockRefs(row.refs_json),
         byteLength: Number(row.byte_length),
         createdAt: row.created_at,
         bytes,
@@ -462,7 +464,7 @@ export function createD1StoragePort(
           continue;
         }
         order.push(current);
-        for (const ref of JSON.parse(row.refs_json) as string[]) {
+        for (const ref of parseBlockRefs(row.refs_json)) {
           if (!visited.has(ref)) queue.push(ref);
         }
       }
@@ -544,7 +546,7 @@ export function createD1StoragePort(
           cid: row.cid,
           kind: row.kind,
           codec: row.codec,
-          refs: JSON.parse(row.refs_json),
+          refs: parseBlockRefs(row.refs_json),
           byteLength: Number(row.byte_length),
           createdAt: row.created_at
         });

@@ -1,3 +1,4 @@
+import { parseBlockRefs } from "../shared/records.js";
 import { canonicalDecode, canonicalEncode, normalizeCanonicalValue } from "../canonical/jcs.js";
 import { PACTIUM_PROTOCOL, PACTIUM_SCHEMA_VERSION } from "../protocol/constants.js";
 import { cidForBytes } from "../protocol/hashing.js";
@@ -31,7 +32,7 @@ const IDENTIFIER_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]{0,31}$/u;
 
 function resolveSqlTarget(target: DurableObjectSqlStorageLike | DurableObjectStorageLike): {
   sql: DurableObjectSqlStorageLike;
-  transactionSync?: <T>(closure: () => T) => T;
+  transactionSync?: (<T>(closure: () => T) => T) | undefined;
 } {
   if ("sql" in target && target.sql && typeof target.sql.exec === "function") {
     return {
@@ -189,16 +190,16 @@ export function createDurableObjectSqliteStoragePort(
         cid: row.cid,
         kind: row.kind,
         codec: row.codec,
-        refs: JSON.parse(row.refs_json),
+        refs: parseBlockRefs(row.refs_json),
         byteLength: Number(row.byte_length),
         createdAt: row.created_at,
         existed: true
       };
     }
-    const refs = [...new Set(asArray<string>(opts.refs).map(String).filter(Boolean))].sort();
-    const kind = String(opts.kind || (isRaw ? "raw" : "canonical"));
-    const codec = String(opts.codec || (isRaw ? "raw-bytes" : "pactium-jcs"));
-    const createdAt = typeof opts.createdAt === "string" ? opts.createdAt : nowIso();
+    const refs = [...new Set(asArray<string>(opts["refs"]).map(String).filter(Boolean))].sort();
+    const kind = String(opts["kind"] || (isRaw ? "raw" : "canonical"));
+    const codec = String(opts["codec"] || (isRaw ? "raw-bytes" : "pactium-jcs"));
+    const createdAt = typeof opts["createdAt"] === "string" ? opts["createdAt"] : nowIso();
     const payloadBlob = bytes.slice();
     if (hasLegacyB64Col) {
       sql.exec(
@@ -326,7 +327,7 @@ export function createDurableObjectSqliteStoragePort(
         cid: row.cid,
         kind: row.kind,
         codec: row.codec,
-        refs: JSON.parse(row.refs_json),
+        refs: parseBlockRefs(row.refs_json),
         byteLength: Number(row.byte_length),
         createdAt: row.created_at,
         bytes,
@@ -360,7 +361,7 @@ export function createDurableObjectSqliteStoragePort(
           continue;
         }
         order.push(current);
-        const refs = JSON.parse(rows[0]!.refs_json) as string[];
+        const refs = parseBlockRefs(rows[0]!.refs_json);
         for (const ref of refs) {
           if (!visited.has(ref)) queue.push(ref);
         }
@@ -433,7 +434,7 @@ export function createDurableObjectSqliteStoragePort(
           cid: row.cid,
           kind: row.kind,
           codec: row.codec,
-          refs: JSON.parse(row.refs_json),
+          refs: parseBlockRefs(row.refs_json),
           byteLength: Number(row.byte_length),
           createdAt: row.created_at
         });
@@ -461,7 +462,7 @@ export function createDurableObjectSqliteStoragePort(
             .toArray();
           if (rows.length === 0) continue;
           reachable.add(cid);
-          for (const ref of JSON.parse(rows[0]!.refs_json) as string[]) {
+          for (const ref of parseBlockRefs(rows[0]!.refs_json)) {
             if (!reachable.has(ref)) queue.push(ref);
           }
         }
@@ -469,11 +470,12 @@ export function createDurableObjectSqliteStoragePort(
           return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
         }
         const allRows = sql
-          .exec<{ cid: string; kind: string; created_at: string }>(
-            `SELECT cid, kind, created_at FROM ${blocksTable}`
+          .exec<{ cid: string; kind: string; created_at: string; refs_json: string }>(
+            `SELECT cid, kind, created_at, refs_json FROM ${blocksTable}`
           )
           .toArray();
         const swept: string[] = [];
+        for (const row of allRows) parseBlockRefs(row.refs_json);
         for (const row of allRows) {
           if (reachable.has(row.cid)) continue;
           if (sweepKinds && !sweepKinds.has(row.kind)) continue;

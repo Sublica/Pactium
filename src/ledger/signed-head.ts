@@ -27,50 +27,50 @@ function positiveQuorum(value: unknown): number {
 }
 
 export function createVerifierManifest(input: PactiumRecord = {}) {
-  const qp = asRecord(input.quorumPolicy);
+  const qp = asRecord(input["quorumPolicy"]);
   const payload = {
     protocol: PACTIUM_PROTOCOL,
     schema: PACTIUM_SCHEMA_VERSION,
     cryptoSuite: PACTIUM_CRYPTO_SUITE,
     manifestType: "pactium.verifier-manifest",
-    signers: asArray<PactiumRecord>(input.signers)
+    signers: asArray<PactiumRecord>(input["signers"])
       .map((signer) => ({
-        signerId: safeText(signer.signerId ?? signer.keyId),
-        algorithm: safeText(signer.algorithm ?? signer.alg, PACTIUM_SIGNATURE_ALGORITHM),
-        publicKey: safeText(signer.publicKey ?? signer.pubkey),
-        validFrom: safeText(signer.validFrom),
-        validTo: safeText(signer.validTo),
-        revokedAt: safeText(signer.revokedAt),
-        revocationReason: safeText(signer.revocationReason),
-        roles: asArray(signer.roles).map(String)
+        signerId: safeText(signer["signerId"] ?? signer["keyId"]),
+        algorithm: safeText(signer["algorithm"] ?? signer["alg"], PACTIUM_SIGNATURE_ALGORITHM),
+        publicKey: safeText(signer["publicKey"] ?? signer["pubkey"]),
+        validFrom: safeText(signer["validFrom"]),
+        validTo: safeText(signer["validTo"]),
+        revokedAt: safeText(signer["revokedAt"]),
+        revocationReason: safeText(signer["revocationReason"]),
+        roles: asArray(signer["roles"]).map(String)
       }))
       .filter((signer) => signer.signerId && signer.publicKey),
-    revokedSigners: asArray<unknown>(input.revokedSigners)
+    revokedSigners: asArray<unknown>(input["revokedSigners"])
       .map((revocation) => {
         const rec = typeof revocation === "string" ? { signerId: revocation } : asRecord(revocation);
         return {
-          signerId: safeText(rec.signerId),
-          revokedAt: safeText(rec.revokedAt),
-          reason: safeText(rec.reason ?? rec.revocationReason)
+          signerId: safeText(rec["signerId"]),
+          revokedAt: safeText(rec["revokedAt"]),
+          reason: safeText(rec["reason"] ?? rec["revocationReason"])
         };
       })
       .filter((revocation) => revocation.signerId),
-    quorum: positiveQuorum(input.quorum ?? qp.ledgerHead ?? qp.minSigners),
+    quorum: positiveQuorum(input["quorum"] ?? qp["ledgerHead"] ?? qp["minSigners"]),
     quorumPolicy: normalizeCanonicalValue(qp),
-    witnesses: asArray<PactiumRecord>(input.witnesses)
+    witnesses: asArray<PactiumRecord>(input["witnesses"])
       .map((witness) => ({
-        witnessId: safeText(witness.witnessId ?? witness.signerId),
-        algorithm: safeText(witness.algorithm ?? witness.alg, PACTIUM_SIGNATURE_ALGORITHM),
-        publicKey: safeText(witness.publicKey ?? witness.pubkey),
-        roles: asArray(witness.roles).map(String)
+        witnessId: safeText(witness["witnessId"] ?? witness["signerId"]),
+        algorithm: safeText(witness["algorithm"] ?? witness["alg"], PACTIUM_SIGNATURE_ALGORITHM),
+        publicKey: safeText(witness["publicKey"] ?? witness["pubkey"]),
+        roles: asArray(witness["roles"]).map(String)
       }))
       .filter((witness) => witness.witnessId && witness.publicKey),
-    publicCheckpoint: normalizeCanonicalValue(asRecord(input.publicCheckpoint)),
-    gossip: normalizeCanonicalValue(asRecord(input.gossip))
+    publicCheckpoint: normalizeCanonicalValue(asRecord(input["publicCheckpoint"])),
+    gossip: normalizeCanonicalValue(asRecord(input["gossip"]))
   };
   return {
     ...payload,
-    manifestId: safeText(input.manifestId) || createId("verifier_manifest", payload),
+    manifestId: safeText(input["manifestId"]) || createId("verifier_manifest", payload),
     manifestHash: protocolHash("verifier.manifest", payload)
   };
 }
@@ -79,13 +79,13 @@ export function ledgerHeadSigningPayload(head: PactiumRecord = {}) {
   return normalizeCanonicalValue({
     protocol: PACTIUM_PROTOCOL,
     schema: PACTIUM_SCHEMA_VERSION,
-    ledgerId: safeText(head.ledgerId, "pactium-operation-ledger"),
-    size: Number(head.size || 0),
-    rootHash: safeText(head.rootHash),
-    root: safeText(head.root),
-    headId: safeText(head.headId),
-    previousHeadId: safeText(head.previousHeadId),
-    createdAt: safeText(head.createdAt)
+    ledgerId: safeText(head["ledgerId"], "pactium-operation-ledger"),
+    size: Number(head["size"] || 0),
+    rootHash: safeText(head["rootHash"]),
+    root: safeText(head["root"]),
+    headId: safeText(head["headId"]),
+    previousHeadId: safeText(head["previousHeadId"]),
+    createdAt: safeText(head["createdAt"])
   });
 }
 
@@ -114,9 +114,9 @@ export function signLedgerHead(
     signatureType: "pactium.ledger-head-signature",
     signerId: safeText(options.signerId),
     algorithm: PACTIUM_SIGNATURE_ALGORITHM,
-    manifestId: resolvedManifest ? resolvedManifest.manifestId : safeText(options.manifest?.manifestId),
-    manifestHash: resolvedManifest ? resolvedManifest.manifestHash : safeText(options.manifest?.manifestHash),
-    headId: safeText(head.headId),
+    manifestId: resolvedManifest ? resolvedManifest.manifestId : safeText(options.manifest?.["manifestId"]),
+    manifestHash: resolvedManifest ? resolvedManifest.manifestHash : safeText(options.manifest?.["manifestHash"]),
+    headId: safeText(head["headId"]),
     signedPayloadHash: protocolHash("ledger.head.signing", payload),
     signature: encodeStandardBase64(sigBytes),
     createdAt: options.createdAt ?? nowIso()
@@ -126,11 +126,11 @@ export function signLedgerHead(
 export function verifyLedgerHeadSignature(
   head: PactiumRecord = {},
   manifest: PactiumRecord = {},
-  options: { readonly signatures?: readonly PactiumRecord[] } = {}
+  options: { readonly signatures?: readonly PactiumRecord[] | undefined } = {}
 ) {
   const verifierManifest = createVerifierManifest(manifest);
   const signatures = asArray<PactiumRecord>(
-    options.signatures ?? head.signatures ?? (head.signature ? [head.signature] : [])
+    options.signatures ?? head["signatures"] ?? (head["signature"] ? [head["signature"]] : [])
   );
   const failures: PactiumVerificationFailure[] = [];
   let accepted = 0;
@@ -156,7 +156,7 @@ export function verifyLedgerHeadSignature(
 
   for (const signature of signatures) {
     const record = asRecord(signature);
-    const signerId = safeText(record.signerId);
+    const signerId = safeText(record["signerId"]);
     const signer = signersById.get(signerId);
     if (!signer) {
       failures.push(
@@ -168,7 +168,7 @@ export function verifyLedgerHeadSignature(
       );
       continue;
     }
-    if (record.manifestId && record.manifestId !== verifierManifest.manifestId) {
+    if (record["manifestId"] && record["manifestId"] !== verifierManifest.manifestId) {
       failures.push(
         createVerificationFailure({
           layer: "ledger-head-signature",
@@ -178,7 +178,7 @@ export function verifyLedgerHeadSignature(
       );
       continue;
     }
-    if (record.manifestHash && record.manifestHash !== verifierManifest.manifestHash) {
+    if (record["manifestHash"] && record["manifestHash"] !== verifierManifest.manifestHash) {
       failures.push(
         createVerificationFailure({
           layer: "ledger-head-signature",
@@ -198,7 +198,7 @@ export function verifyLedgerHeadSignature(
       );
       continue;
     }
-    if (signer.algorithm !== PACTIUM_SIGNATURE_ALGORITHM || record.algorithm !== PACTIUM_SIGNATURE_ALGORITHM) {
+    if (signer.algorithm !== PACTIUM_SIGNATURE_ALGORITHM || record["algorithm"] !== PACTIUM_SIGNATURE_ALGORITHM) {
       failures.push(
         createVerificationFailure({
           layer: "ledger-head-signature",
@@ -218,7 +218,7 @@ export function verifyLedgerHeadSignature(
       );
       continue;
     }
-    if (record.signedPayloadHash !== signedPayloadHash) {
+    if (record["signedPayloadHash"] !== signedPayloadHash) {
       failures.push(
         createVerificationFailure({
           layer: "ledger-head-signature",
@@ -228,7 +228,7 @@ export function verifyLedgerHeadSignature(
       );
       continue;
     }
-    const sigTime = safeText(head.createdAt);
+    const sigTime = safeText(head["createdAt"]);
     const revokedRecord = revokedSignersById.get(signerId);
     if (signer.revokedAt || revokedRecord) {
       const revokedAt = safeText(signer.revokedAt || revokedRecord?.revokedAt);
@@ -266,7 +266,7 @@ export function verifyLedgerHeadSignature(
       continue;
     }
     const pubkeyBytes = decodeStrictStandardBase64(signer.publicKey, ML_DSA_87_PUBLIC_KEY_BYTES);
-    const sigBytes = decodeStrictStandardBase64(safeText(record.signature), ML_DSA_87_SIGNATURE_BYTES);
+    const sigBytes = decodeStrictStandardBase64(safeText(record["signature"]), ML_DSA_87_SIGNATURE_BYTES);
     if (!pubkeyBytes) {
       failures.push(
         createVerificationFailure({
@@ -362,7 +362,7 @@ export function advanceTrustedHead(input: {
     trustStoreType: "pactium.trusted-head-store",
     ledgerId,
     lastTrustedHead: input.newHead,
-    verifierManifestRef: safeText(verificationManifest.manifestId),
+    verifierManifestRef: safeText(verificationManifest["manifestId"]),
     updatedAt: nowIso(),
     failures: []
   };

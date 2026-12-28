@@ -53,7 +53,7 @@ export function generateMlDsa87KeyPair(seed?: Uint8Array): MlDsa87KeyPair {
 export function signMlDsa87(
   message: Uint8Array,
   secretKey: Uint8Array,
-  options: { readonly deterministic?: boolean } = {}
+  options: { readonly deterministic?: boolean | undefined } = {}
 ): Uint8Array {
   if (!(message instanceof Uint8Array)) {
     throw new EnvelopeCryptoError("mldsa87_message_invalid", "Message must be a Uint8Array.");

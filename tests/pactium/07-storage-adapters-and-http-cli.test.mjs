@@ -482,3 +482,31 @@ test("node-sqlite withWriteLock isolates concurrent independent transactions via
 
   await storage.close();
 });
+
+test("GC validates all refs before removing candidates on every SQL adapter", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "gc-check-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const databasePath = path.join(dir, "test.db");
+  const db = new DatabaseSync(databasePath);
+  const durable = createRealDurableObjectHarness();
+  const cloud = createRealD1Harness();
+  t.after(() => { db.close(); durable.closeDb(); cloud.closeDb(); });
+  const update = "UPDATE pactium_blocks SET refs_json = ? WHERE cid = ?";
+  for (const [port, change] of [
+    [createNodeSqliteStoragePort({ databasePath }), (...args) => db.prepare(update).run(...args)],
+    [createDurableObjectSqliteStoragePort(durable.storage), (...args) => durable.storage.sql.exec(update, ...args)],
+    [createD1StoragePort(cloud.d1), (...args) => cloud.d1.prepare(update).bind(...args).run()],
+  ]) {
+    await port.initialize();
+    const first = await port.putBlock({ value: 1 }, { kind: "node" });
+    const last = await port.putBlock({ value: 2 }, { kind: "node", refs: [first.cid] });
+    for (const refs of ["null", '"text"', "[{}]", "[0]", '[""]']) {
+      await change(refs, last.cid);
+      for (const roots of [[], [last.cid]]) {
+        await assert.rejects(port.collectGarbage({ roots, dryRun: false, sweepKinds: ["node"] }), /refs_json/);
+        assert.ok(await port.getBlock(first.cid));
+      }
+    }
+    await port.close();
+  }
+});

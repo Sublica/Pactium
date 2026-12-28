@@ -70,8 +70,8 @@ const DERIVED_INDEX_LAYERS = new Set([
 
 export function createRepairPlanner() {
   function actionForFailure(failure: PactiumRecord): string {
-    const code = String(failure.code || "");
-    const layer = String(failure.layer || "");
+    const code = String(failure["code"] || "");
+    const layer = String(failure["layer"] || "");
     if (RESUME_OPEN_INTENT_CODES.has(code)) return "resume-open-intent";
     if (PROOF_MATERIAL_CODES.has(code)) return "restore-missing-proof-material";
     if (HOST_EVIDENCE_CODES.has(code)) return "request-host-evidence";
@@ -88,8 +88,8 @@ export function createRepairPlanner() {
       tasks: asArray<PactiumRecord>(failures).map((failure, index) => ({
         taskId: createId("repair_task", { index, failure }),
         action: actionForFailure(asRecord(failure)),
-        layer: String(failure.layer || "unknown"),
-        evidenceRef: String(failure.evidenceRef || ""),
+        layer: String(failure["layer"] || "unknown"),
+        evidenceRef: String(failure["evidenceRef"] || ""),
         deterministic: true,
         inventsFacts: false,
         recordsRepairFact: false
@@ -106,12 +106,12 @@ export function createRepairPlanner() {
     const lifecycleState = asRecord(input.lifecycleState);
     const base = plan(input.failures ?? []);
     const tasks: PactiumRecord[] = [...base.tasks];
-    if (cursor && cursor.scope) {
+    if (cursor && cursor["scope"]) {
       tasks.push({
         taskId: createId("repair_task", { cursor, lifecycleState, kind: "cursor-recovery" }),
         action: "resume-open-intent",
         layer: "recovery",
-        evidenceRef: String(cursor.cursorId || ""),
+        evidenceRef: String(cursor["cursorId"] || ""),
         deterministic: true,
         inventsFacts: false,
         recordsRepairFact: false,

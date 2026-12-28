@@ -17,9 +17,9 @@ export function createContentAddressedStore(options: {
     protocol: PACTIUM_PROTOCOL,
     async put(value: unknown, opts: PactiumRecord = {}) {
       return storage.putBlock(value, {
-        kind: opts.kind ?? defaultKind,
-        codec: opts.codec ?? defaultCodec,
-        refs: asArray(opts.refs)
+        kind: opts["kind"] ?? defaultKind,
+        codec: opts["codec"] ?? defaultCodec,
+        refs: asArray(opts["refs"])
       });
     },
     async get(cid: string) {

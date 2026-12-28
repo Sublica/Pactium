@@ -32,3 +32,12 @@ export function isSha256PrefixedHex(value: unknown): value is string {
 export function isCidSha256(value: unknown): value is string {
   return typeof value === "string" && /^cid:sha256:[0-9a-f]{64}$/u.test(value);
 }
+
+/** Stored references must be validated before any sweep mutation. */
+export function parseBlockRefs(text: string): string[] {
+  const refs: unknown = JSON.parse(text);
+  if (!Array.isArray(refs) || !refs.every(ref => typeof ref === "string" && ref.length > 0)) {
+    throw new Error("Corrupt block refs_json: expected an array of reference strings.");
+  }
+  return refs;
+}

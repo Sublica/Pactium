@@ -47,13 +47,13 @@ export interface VerifySignedEnvelopeOptions {
     readonly alg: typeof PACTIUM_SIGNATURE_ALGORITHM;
     readonly keyId: string;
   }) => EligibleSigner | null | undefined;
-  readonly expectedVersion?: number | null;
-  readonly allowedCoreKeys?: readonly string[];
+  readonly expectedVersion?: number | null | undefined;
+  readonly allowedCoreKeys?: readonly string[] | undefined;
   readonly requireAllEntriesPinned?: boolean;
   readonly maxSignatures?: number;
-  readonly maxSerializedBytes?: number;
+  readonly maxSerializedBytes?: number | undefined;
   /** Optional ISO-8601 UTC timestamp against which signer validity/revocation is checked. */
-  readonly at?: string;
+  readonly at?: string | undefined;
 }
 
 export interface VerifySignedEnvelopeAsyncOptions {
@@ -141,7 +141,7 @@ export function signEnvelope<TCore extends object>(input: {
   readonly domain: string;
   readonly core: TCore;
   readonly signers: readonly SignerCredential[];
-  readonly deterministic?: boolean;
+  readonly deterministic?: boolean | undefined;
 }): SignedEnvelope<TCore> {
   if (!isPlainObject(input.core)) {
     throw new EnvelopeCryptoError("envelope_not_object", "Envelope core must be a plain object.");
@@ -164,7 +164,7 @@ export function signEnvelope<TCore extends object>(input: {
     v: ENVELOPE_VERSION_V1,
     cryptoSuite: PACTIUM_CRYPTO_SUITE
   };
-  delete coreWithHeader.signatures;
+  delete coreWithHeader["signatures"];
 
   const { core, signingInput } = encodeEnvelopeSigningInput(input.domain, coreWithHeader, {
     stripSignatures: false
@@ -204,7 +204,7 @@ export function signEnvelope<TCore extends object>(input: {
   }
 
   const sealed: Record<string, unknown> = {
-    ...(core as unknown as Record<string, unknown>),
+    ...core,
     v: ENVELOPE_VERSION_V1,
     cryptoSuite: PACTIUM_CRYPTO_SUITE,
     signatures: Object.freeze(signatures)
@@ -214,11 +214,7 @@ export function signEnvelope<TCore extends object>(input: {
       Reflect.deleteProperty(sealed, key);
     }
   }
-  return Object.freeze(sealed as unknown as TCore & {
-    readonly v: typeof ENVELOPE_VERSION_V1;
-    readonly cryptoSuite: typeof PACTIUM_CRYPTO_SUITE;
-    readonly signatures: readonly EnvelopeSignatureEntry[];
-  });
+  return Object.freeze(sealed) as SignedEnvelope<TCore>;
 }
 
 function validateSignatureEntry(value: unknown): {
@@ -239,23 +235,23 @@ function validateSignatureEntry(value: unknown): {
       };
     }
   }
-  if (value.alg !== PACTIUM_SIGNATURE_ALGORITHM) {
+  if (value["alg"] !== PACTIUM_SIGNATURE_ALGORITHM) {
     return {
       ok: false,
       code: "signature_alg_unsupported",
-      reason: `Unsupported signature algorithm: ${String(value.alg)}`
+      reason: `Unsupported signature algorithm: ${String(value["alg"])}`
     };
   }
-  if (typeof value.keyId !== "string" || !SIGNATURE_KEY_ID_PATTERN.test(value.keyId)) {
+  if (typeof value["keyId"] !== "string" || !SIGNATURE_KEY_ID_PATTERN.test(value["keyId"])) {
     return { ok: false, code: "signature_key_id_invalid", reason: "Invalid signature keyId." };
   }
-  if (typeof value.pubkey !== "string") {
+  if (typeof value["pubkey"] !== "string") {
     return { ok: false, code: "signature_pubkey_invalid", reason: "Signature pubkey must be Base64." };
   }
-  if (typeof value.sig !== "string") {
+  if (typeof value["sig"] !== "string") {
     return { ok: false, code: "signature_value_invalid", reason: "Signature sig must be Base64." };
   }
-  const pubkeyBytes = decodeStrictStandardBase64(value.pubkey, ML_DSA_87_PUBLIC_KEY_BYTES);
+  const pubkeyBytes = decodeStrictStandardBase64(value["pubkey"], ML_DSA_87_PUBLIC_KEY_BYTES);
   if (!pubkeyBytes) {
     return {
       ok: false,
@@ -263,7 +259,7 @@ function validateSignatureEntry(value: unknown): {
       reason: `Signature pubkey must decode to ${ML_DSA_87_PUBLIC_KEY_BYTES} bytes of strict Base64.`
     };
   }
-  const sigBytes = decodeStrictStandardBase64(value.sig, ML_DSA_87_SIGNATURE_BYTES);
+  const sigBytes = decodeStrictStandardBase64(value["sig"], ML_DSA_87_SIGNATURE_BYTES);
   if (!sigBytes) {
     return {
       ok: false,
@@ -275,9 +271,9 @@ function validateSignatureEntry(value: unknown): {
     ok: true,
     entry: {
       alg: PACTIUM_SIGNATURE_ALGORITHM,
-      keyId: value.keyId,
-      pubkey: value.pubkey,
-      sig: value.sig
+      keyId: value["keyId"],
+      pubkey: value["pubkey"],
+      sig: value["sig"]
     },
     pubkeyBytes,
     sigBytes
@@ -381,19 +377,19 @@ interface EnvelopePrecheck {
     readonly sigBytes: Uint8Array;
   }[];
   readonly requireAllEntriesPinned: boolean;
-  readonly at?: string;
+  readonly at?: string | undefined;
 }
 
 function precheckSignedEnvelope(
   envelope: unknown,
   options: {
     readonly domain: string;
-    readonly expectedVersion?: number | null;
-    readonly allowedCoreKeys?: readonly string[];
+    readonly expectedVersion?: number | null | undefined;
+    readonly allowedCoreKeys?: readonly string[] | undefined;
     readonly requireAllEntriesPinned?: boolean;
     readonly maxSignatures?: number;
-    readonly maxSerializedBytes?: number;
-    readonly at?: string;
+    readonly maxSerializedBytes?: number | undefined;
+    readonly at?: string | undefined;
   }
 ): { ok: true; precheck: EnvelopePrecheck } | { ok: false; code: string; reason: string } {
   if (!isPlainObject(envelope)) {
@@ -403,7 +399,7 @@ function precheckSignedEnvelope(
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 256) {
     return { ok: false, code: "verifier_budget_invalid", reason: "Invalid maxSerializedBytes." };
   }
-  if (envelope.cryptoSuite !== PACTIUM_CRYPTO_SUITE) {
+  if (envelope["cryptoSuite"] !== PACTIUM_CRYPTO_SUITE) {
     return {
       ok: false,
       code: "crypto_suite_disallowed",
@@ -412,7 +408,7 @@ function precheckSignedEnvelope(
   }
   const expectedVersion =
     options.expectedVersion === undefined ? ENVELOPE_VERSION_V1 : options.expectedVersion;
-  if (expectedVersion !== null && envelope.v !== expectedVersion) {
+  if (expectedVersion !== null && envelope["v"] !== expectedVersion) {
     return {
       ok: false,
       code: "envelope_version_mismatch",
@@ -448,7 +444,7 @@ function precheckSignedEnvelope(
     }
   }
 
-  const rawSigs = envelope.signatures;
+  const rawSigs = envelope["signatures"];
   const maxSigs = options.maxSignatures ?? MAX_ENVELOPE_SIGNATURES;
   if (
     !Array.isArray(rawSigs) ||
@@ -508,10 +504,10 @@ function precheckSignedEnvelope(
 
   const effectiveAt =
     options.at ??
-    (typeof encoded.core.issuedAt === "string"
-      ? encoded.core.issuedAt
-      : typeof encoded.core.createdAt === "string"
-        ? encoded.core.createdAt
+    (typeof encoded.core["issuedAt"] === "string"
+      ? encoded.core["issuedAt"]
+      : typeof encoded.core["createdAt"] === "string"
+        ? encoded.core["createdAt"]
         : undefined);
 
   return {
@@ -665,7 +661,7 @@ export function verifyQuorumEnvelope(
     readonly expectedVersion?: number | null;
     readonly allowedCoreKeys?: readonly string[];
     readonly maxSerializedBytes?: number;
-    readonly at?: string;
+    readonly at?: string | undefined;
   }
 ): QuorumVerificationResult {
   if (!quorumPolicy || !Array.isArray(quorumPolicy.eligibleSigners)) {
@@ -800,42 +796,42 @@ export function verifySignedReceipt(
     at: options.now
   });
   if (!result.ok) return result;
-  if (typeof result.core.kind !== "string" || result.core.kind.length === 0) {
+  if (typeof result.core["kind"] !== "string" || result.core["kind"].length === 0) {
     return { ok: false, code: "receipt_kind_invalid", reason: "Receipt kind must be a non-empty string." };
   }
-  if (options.expectedKind && result.core.kind !== options.expectedKind) {
+  if (options.expectedKind && result.core["kind"] !== options.expectedKind) {
     return {
       ok: false,
       code: "receipt_kind_mismatch",
-      reason: `Expected receipt kind ${options.expectedKind}, got ${result.core.kind}.`
+      reason: `Expected receipt kind ${options.expectedKind}, got ${result.core["kind"]}.`
     };
   }
-  if (typeof result.core.receiptId !== "string" || result.core.receiptId.length === 0) {
+  if (typeof result.core["receiptId"] !== "string" || result.core["receiptId"].length === 0) {
     return { ok: false, code: "receipt_id_invalid", reason: "Receipt receiptId must be a non-empty string." };
   }
-  if (typeof result.core.issuedAt !== "string" || result.core.issuedAt.length === 0) {
+  if (typeof result.core["issuedAt"] !== "string" || result.core["issuedAt"].length === 0) {
     return { ok: false, code: "receipt_issued_at_invalid", reason: "Receipt issuedAt is required." };
   }
-  if (result.core.expiresAt !== undefined) {
-    if (typeof result.core.expiresAt !== "string" || result.core.expiresAt.length === 0) {
+  if (result.core["expiresAt"] !== undefined) {
+    if (typeof result.core["expiresAt"] !== "string" || result.core["expiresAt"].length === 0) {
       return { ok: false, code: "receipt_expires_at_invalid", reason: "Receipt expiresAt must be an ISO string." };
     }
     if (options.now) {
       const nowNanos = parseStrictRfc3339Nanos(options.now);
-      const expNanos = parseStrictRfc3339Nanos(result.core.expiresAt);
+      const expNanos = parseStrictRfc3339Nanos(result.core["expiresAt"]);
       if (
         (nowNanos !== null && expNanos !== null && nowNanos > expNanos) ||
-        (nowNanos === null || expNanos === null ? options.now > result.core.expiresAt : false)
+        (nowNanos === null || expNanos === null ? options.now > result.core["expiresAt"] : false)
       ) {
         return {
           ok: false,
           code: "receipt_expired",
-          reason: `Receipt expired at ${result.core.expiresAt}.`
+          reason: `Receipt expired at ${result.core["expiresAt"]}.`
         };
       }
     }
   }
-  if (!isPlainObject(result.core.claims)) {
+  if (!isPlainObject(result.core["claims"])) {
     return { ok: false, code: "receipt_claims_invalid", reason: "Receipt claims must be a plain object." };
   }
   return result;

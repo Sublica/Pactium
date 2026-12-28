@@ -52,7 +52,7 @@ export interface QuorumPolicyConfig {
   /** Minimum distinct valid pinned signers required (>= 1). */
   readonly minSigners: number;
   /** For "roles" (or combined with "threshold"), every listed role must be covered by a valid signer. */
-  readonly requiredRoles?: readonly string[];
+  readonly requiredRoles?: readonly string[] | undefined;
   readonly eligibleSigners: readonly EligibleSigner[];
   /** Upper bound on signatures accepted in one envelope (default 64, range 1..64). */
   readonly maxSignatures?: number;
@@ -259,7 +259,7 @@ export interface DagEquivocationFinding {
     | "dag_missing_trusted_ancestor"
     | "dag_equivocation_detected";
   readonly message: string;
-  readonly commitHash?: string;
+  readonly commitHash?: string | undefined;
   readonly relatedCommitHash?: string;
 }
 
@@ -502,8 +502,8 @@ export interface PactiumProofOptions {
 export interface PactiumIndexScanOptions extends PactiumRecord {
   min?: string;
   max?: string;
-  limit?: number;
-  after?: string;
+  limit?: number | undefined;
+  after?: string | undefined;
 }
 
 export interface PactiumIndexProofContext extends PactiumRecord {
@@ -533,7 +533,7 @@ export interface PactiumIndexEngine {
 
 export interface PactiumCoreOptions {
   storage?: PactiumStoragePort | null;
-  policy?: ProofPolicyConfig;
+  policy?: ProofPolicyConfig | undefined;
   dataDir?: string;
   inMemory?: boolean;
 }

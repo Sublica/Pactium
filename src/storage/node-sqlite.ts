@@ -1,3 +1,4 @@
+import { parseBlockRefs } from "../shared/records.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,9 +18,9 @@ export const PACTIUM_SQLITE_FILE = "pactium.sqlite" as const;
 
 export interface NodeSqliteStorageOptions {
   /** Explicit SQLite file path (or `":memory:"`). Takes precedence over `dataDir`. */
-  readonly databasePath?: string;
+  readonly databasePath?: string | undefined;
   /** Directory containing `pactium.sqlite`. */
-  readonly dataDir?: string;
+  readonly dataDir?: string | undefined;
   /** Run an ephemeral in-memory `node:sqlite` database. */
   readonly inMemory?: boolean;
   /** SQLite busy timeout in milliseconds (default 5000). */
@@ -263,16 +264,16 @@ export function createNodeSqliteStoragePort(
           cid: existing.cid,
           kind: existing.kind,
           codec: existing.codec,
-          refs: JSON.parse(existing.refs_json),
+          refs: parseBlockRefs(existing.refs_json),
           byteLength: Number(existing.byte_length),
           createdAt: existing.created_at,
           existed: true
         };
       }
-      const refs = [...new Set(asArray<string>(opts.refs).map(String).filter(Boolean))].sort();
-      const kind = String(opts.kind || (isRaw ? "raw" : "canonical"));
-      const codec = String(opts.codec || (isRaw ? "raw-bytes" : "pactium-jcs"));
-      const createdAt = typeof opts.createdAt === "string" ? opts.createdAt : nowIso();
+      const refs = [...new Set(asArray<string>(opts["refs"]).map(String).filter(Boolean))].sort();
+      const kind = String(opts["kind"] || (isRaw ? "raw" : "canonical"));
+      const codec = String(opts["codec"] || (isRaw ? "raw-bytes" : "pactium-jcs"));
+      const createdAt = typeof opts["createdAt"] === "string" ? opts["createdAt"] : nowIso();
       database
         .prepare(
           `INSERT INTO ${blocksTable} (cid, kind, codec, refs_json, byte_length, created_at, is_raw, payload)
@@ -308,7 +309,7 @@ export function createNodeSqliteStoragePort(
         cid: row.cid,
         kind: row.kind,
         codec: row.codec,
-        refs: JSON.parse(row.refs_json),
+        refs: parseBlockRefs(row.refs_json),
         byteLength: Number(row.byte_length),
         createdAt: row.created_at,
         bytes,
@@ -339,7 +340,7 @@ export function createNodeSqliteStoragePort(
           continue;
         }
         order.push(current);
-        for (const ref of JSON.parse(row.refs_json) as string[]) {
+        for (const ref of parseBlockRefs(row.refs_json)) {
           if (!visited.has(ref)) queue.push(ref);
         }
       }
@@ -422,7 +423,7 @@ export function createNodeSqliteStoragePort(
           cid: row.cid,
           kind: row.kind,
           codec: row.codec,
-          refs: JSON.parse(row.refs_json),
+          refs: parseBlockRefs(row.refs_json),
           byteLength: Number(row.byte_length),
           createdAt: row.created_at
         });
@@ -444,7 +445,7 @@ export function createNodeSqliteStoragePort(
           const row = refsStmt.get(cid) as { refs_json: string } | undefined;
           if (!row) continue;
           reachable.add(cid);
-          for (const ref of JSON.parse(row.refs_json) as string[]) {
+          for (const ref of parseBlockRefs(row.refs_json)) {
             if (!reachable.has(ref)) queue.push(ref);
           }
         }
@@ -456,10 +457,11 @@ export function createNodeSqliteStoragePort(
           return { dryRun, reachableCount: reachable.size, sweptCount: 0, sweptCids: [] };
         }
         const allRows = database
-          .prepare(`SELECT cid, kind, created_at FROM ${blocksTable}`)
-          .all() as Array<{ cid: string; kind: string; created_at: string }>;
+          .prepare(`SELECT cid, kind, created_at, refs_json FROM ${blocksTable}`)
+          .all() as Array<{ cid: string; kind: string; created_at: string; refs_json: string }>;
         const swept: string[] = [];
         const delStmt = dryRun ? null : database.prepare(`DELETE FROM ${blocksTable} WHERE cid = ?`);
+        for (const row of allRows) parseBlockRefs(row.refs_json);
         for (const row of allRows) {
           if (reachable.has(row.cid)) continue;
           if (sweepKinds && !sweepKinds.has(row.kind)) continue;

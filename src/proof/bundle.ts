@@ -52,12 +52,12 @@ export async function buildProofBundle(input: {
 }): Promise<PactiumProofBundle> {
   const { envelope, storage } = input;
   const blockCids = new Set<string>();
-  if (typeof envelope.factRef?.cid === "string") blockCids.add(envelope.factRef.cid);
+  if (typeof envelope.factRef?.["cid"] === "string") blockCids.add(envelope.factRef["cid"]);
   for (const ref of asArray<PactiumRecord>(envelope.proofRefs)) {
-    if (typeof ref.cid === "string") blockCids.add(ref.cid);
+    if (typeof ref["cid"] === "string") blockCids.add(ref["cid"]);
   }
   for (const ext of asArray<PactiumRecord>(envelope.extensions)) {
-    if (typeof ext.cid === "string") blockCids.add(ext.cid);
+    if (typeof ext["cid"] === "string") blockCids.add(ext["cid"]);
   }
 
   const index: PactiumRecord[] = [];
@@ -179,6 +179,7 @@ export async function verifyProofBundle(
       failures.push(createVerificationFailure({ layer: "bundle", code: "truncated_bundle_record" }));
       break;
     }
+    const offset = cursor;
     const cidLen = readU32BE(binary, cursor);
     cursor += 4;
     if (cursor + cidLen + 4 > binary.byteLength) {
@@ -205,9 +206,17 @@ export async function verifyProofBundle(
       );
       break;
     }
+    const entry = Array.isArray(bundle.index) ? bundle.index[blocksByCid.size] : undefined;
+    if (entry?.["cid"] !== cid || entry["offset"] !== offset || entry["byteLength"] !== dataLen || blocksByCid.has(cid)) {
+      failures.push(createVerificationFailure({ layer: "bundle", code: "invalid_bundle_index" }));
+      break;
+    }
     blocksByCid.set(cid, payload);
   }
 
+  if (!Array.isArray(bundle.index) || bundle.index.length !== blocksByCid.size) {
+    failures.push(createVerificationFailure({ layer: "bundle", code: "invalid_bundle_index" }));
+  }
   const expectedBundleHash = protocolHash("proof.bundle", {
     manifest: bundle.manifest,
     envelope: bundle.envelope,

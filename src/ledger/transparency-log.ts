@@ -9,7 +9,7 @@ import type {
   PactiumStoragePort
 } from "../protocol/types.js";
 import { concatBytes, hexToBytes } from "../shared/bytes.js";
-import { asArray, asRecord, nowIso } from "../shared/records.js";
+import { asArray, asRecord, isPlainObject, nowIso } from "../shared/records.js";
 
 const LEAF_PREFIX = Uint8Array.of(0x00);
 const NODE_PREFIX = Uint8Array.of(0x01);
@@ -19,8 +19,8 @@ function stripSha256Prefix(hash: string): string {
   return String(hash || "").replace(/^sha256:/u, "");
 }
 
-function isValidHexHash(hash: string): boolean {
-  return HEX_64.test(stripSha256Prefix(hash));
+function isValidHexHash(hash: unknown): hash is string {
+  return typeof hash === "string" && HEX_64.test(stripSha256Prefix(hash));
 }
 
 export function emptyTreeHash(): string {
@@ -182,7 +182,8 @@ export function verifyLedgerInclusionProof(input: {
   const computedLeafHash = input.leaf !== undefined ? ledgerLeafHash(input.leaf) : proof.leafHash;
   if (computedLeafHash !== proof.leafHash) return false;
 
-  const auditPath = asArray<string>(proof.auditPath);
+  if (!Array.isArray(proof.auditPath)) return false;
+  const auditPath = proof.auditPath;
   for (const h of auditPath) {
     if (!isValidHexHash(h)) return false;
   }
@@ -244,8 +245,8 @@ export function createLedgerConsistencyProof(input: {
 }
 
 export function verifyLedgerConsistencyProof(input: {
-  readonly oldHead?: { readonly size: number; readonly rootHash: string };
-  readonly newHead?: { readonly size: number; readonly rootHash: string };
+  readonly oldHead?: { readonly size: number; readonly rootHash: string } | undefined;
+  readonly newHead?: { readonly size: number; readonly rootHash: string } | undefined;
   readonly proof: LedgerConsistencyProof;
 }): boolean {
   const proof = input?.proof;
@@ -262,7 +263,8 @@ export function verifyLedgerConsistencyProof(input: {
   if (firstSize < 0 || secondSize < 0 || firstSize > secondSize) return false;
   if (!isValidHexHash(firstRoot) || !isValidHexHash(secondRoot)) return false;
 
-  const path = asArray<string>(proof.consistencyPath);
+  if (!Array.isArray(proof.consistencyPath)) return false;
+  const path = proof.consistencyPath;
   for (const h of path) {
     if (!isValidHexHash(h)) return false;
   }
@@ -336,41 +338,48 @@ export function createLedgerTransparencyLog(options: {
     return level;
   }
 
+  const missing = Symbol("absent ledger object");
+
+  async function readMetadata() {
+    const raw = await storage.getProtocolObject(SCOPE_META, "state", missing);
+    const meta = raw === missing ? { size: 0, rootHash: emptyTreeHash() } : raw;
+    if (!isPlainObject(meta)) throw new Error("Corrupt ledger metadata: expected object.");
+    const size = meta["size"];
+    const rootHash = meta["rootHash"];
+    if (typeof size !== "number" || !Number.isSafeInteger(size) || size < 0) {
+      throw new Error("Corrupt ledger metadata: invalid size.");
+    }
+    if (size === 0 && rootHash !== emptyTreeHash()) throw new Error("Corrupt ledger metadata: non-empty rootHash for size 0.");
+    if (!isValidHexHash(rootHash)) throw new Error("Corrupt ledger metadata: invalid rootHash.");
+    const stored = meta["compactRange"];
+    if (stored === undefined) return { meta, size, rootHash };
+    if (!isPlainObject(stored) || stored["size"] !== size) throw new Error("Corrupt ledger frontier: invalid size.");
+    const hashes = stored["hashes"];
+    const count = size.toString(2).replaceAll("0", "").length;
+    if (!Array.isArray(hashes) || hashes.length !== count || !Array.from(hashes).every(isValidHexHash)) {
+      throw new Error("Corrupt ledger frontier: invalid hashes.");
+    }
+    const range = createCompactRange({ size, hashes });
+    if (range.rootHash() !== rootHash) throw new Error("Corrupt ledger frontier: rootHash mismatch.");
+    return { meta, size, rootHash, range };
+  }
+
+  async function storedLeaf(index: number) {
+    const entry = await storage.getProtocolObject(SCOPE_ENTRY, String(index), missing);
+    if (!isPlainObject(entry) || !isValidHexHash(entry["leafHash"])) {
+      throw new Error(`Corrupt ledger entry ${index}: invalid leafHash.`);
+    }
+    return entry["leafHash"];
+  }
+
   async function ensureCompactFrontier(
     nodeCache: Map<string, string>
   ): Promise<{
     readonly meta: PactiumRecord;
     readonly range: ReturnType<typeof createCompactRange>;
   }> {
-    const meta = asRecord(await storage.getProtocolObject(SCOPE_META, "state", null));
-    const size = Number(meta.size ?? 0);
-    if (!Number.isSafeInteger(size) || size < 0) {
-      throw new Error(`Corrupt ledger metadata for ${ledgerId}: invalid size.`);
-    }
-    const rawRootHash = meta.rootHash;
-    const expectedRoot = typeof rawRootHash === "string" && rawRootHash.length > 0 ? rawRootHash : null;
-    if (size === 0 && expectedRoot !== null && expectedRoot !== emptyTreeHash()) {
-      throw new Error(`Corrupt ledger metadata for ${ledgerId}: non-empty rootHash for size 0.`);
-    }
-    if (size > 0 && expectedRoot !== null && !isValidHexHash(expectedRoot)) {
-      throw new Error(`Corrupt ledger metadata for ${ledgerId}: expected valid SHA-256 rootHash.`);
-    }
-    const storedRange = meta.compactRange ? asRecord(meta.compactRange) : null;
-    if (
-      storedRange &&
-      Number(storedRange.size) === size &&
-      Array.isArray(storedRange.hashes) &&
-      storedRange.hashes.every((h) => typeof h === "string" && isValidHexHash(h))
-    ) {
-      const hydrated = createCompactRange({
-        size,
-        hashes: storedRange.hashes as string[]
-      });
-      if (expectedRoot !== null && hydrated.rootHash() !== expectedRoot) {
-        throw new Error(`Corrupt ledger frontier for ${ledgerId}: rootHash mismatch.`);
-      }
-      return { meta, range: hydrated };
-    }
+    const { meta, size, rootHash: expectedRoot, range: stored } = await readMetadata();
+    if (stored) return { meta, range: stored };
 
     // One-time lazy hydration for pre-upgrade ledgers that lack persisted compactRange/nodes.
     const range = createCompactRange();
@@ -378,11 +387,7 @@ export function createLedgerTransparencyLog(options: {
       const stack: string[] = [];
       const pendingNodes: { key: string; value: string }[] = [];
       for (let i = 0; i < size; i += 1) {
-        const entry = asRecord(await storage.getProtocolObject(SCOPE_ENTRY, String(i), null));
-        const leafHash = String(entry.leafHash || "");
-        if (!isValidHexHash(leafHash)) {
-          throw new Error(`Corrupt ledger entry ${i} for ${ledgerId}: invalid leafHash.`);
-        }
+        const leafHash = await storedLeaf(i);
         nodeCache.set(nodeKey(0, i), leafHash);
         let current = leafHash;
         let count = i;
@@ -422,13 +427,13 @@ export function createLedgerTransparencyLog(options: {
     const cached = nodeCache.get(key);
     if (cached !== undefined) return cached;
     if (level === 0) {
-      const entry = asRecord(await storage.getProtocolObject(SCOPE_ENTRY, String(index), null));
-      const hash = String(entry.leafHash || "");
+      const hash = await storedLeaf(index);
       nodeCache.set(key, hash);
       return hash;
     }
     const stored = await storage.getProtocolObject(SCOPE_NODE, key, null);
-    if (typeof stored === "string" && stored) {
+    if (stored !== null && !isValidHexHash(stored)) throw new Error("Corrupt ledger node.");
+    if (typeof stored === "string") {
       nodeCache.set(key, stored);
       return stored;
     }
@@ -520,9 +525,7 @@ export function createLedgerTransparencyLog(options: {
   }
 
   async function head(): Promise<PactiumLedgerHead> {
-    const meta = asRecord(await storage.getProtocolObject(SCOPE_META, "state", null));
-    const size = Number(meta.size ?? 0);
-    const rootHash = typeof meta.rootHash === "string" ? meta.rootHash : emptyTreeHash();
+    const { meta, size, rootHash } = await readMetadata();
     return {
       protocol: PACTIUM_PROTOCOL,
       schema: PACTIUM_SCHEMA_VERSION,
@@ -530,9 +533,9 @@ export function createLedgerTransparencyLog(options: {
       size,
       rootHash,
       root: rootHash,
-      headId: typeof meta.headId === "string" ? meta.headId : "",
-      previousHeadId: typeof meta.previousHeadId === "string" ? meta.previousHeadId : "",
-      createdAt: typeof meta.createdAt === "string" ? meta.createdAt : ""
+      headId: typeof meta["headId"] === "string" ? meta["headId"] : "",
+      previousHeadId: typeof meta["previousHeadId"] === "string" ? meta["previousHeadId"] : "",
+      createdAt: typeof meta["createdAt"] === "string" ? meta["createdAt"] : ""
     };
   }
 
@@ -565,20 +568,20 @@ export function createLedgerTransparencyLog(options: {
         protocol: PACTIUM_PROTOCOL,
         ledgerId,
         index,
-        timestamp: typeof raw.timestamp === "string" ? raw.timestamp : createdAt,
+        timestamp: typeof raw["timestamp"] === "string" ? raw["timestamp"] : createdAt,
         ...raw
       });
       const leafHash = ledgerLeafHash(leafPayload);
       const eventId =
-        typeof raw.eventId === "string" && raw.eventId
-          ? raw.eventId
+        typeof raw["eventId"] === "string" && raw["eventId"]
+          ? raw["eventId"]
           : createId("ledger_event", { ledgerId, index, leafHash });
       const record: PactiumRecord = {
         index,
         eventId,
         leafHash,
         leaf: leafPayload,
-        createdAt: typeof raw.timestamp === "string" ? raw.timestamp : createdAt
+        createdAt: typeof raw["timestamp"] === "string" ? raw["timestamp"] : createdAt
       };
       await storage.putProtocolObject(SCOPE_ENTRY, String(index), record);
       nodeCache.set(nodeKey(0, index), leafHash);
@@ -642,7 +645,7 @@ export function createLedgerTransparencyLog(options: {
 
     const items: Array<{ readonly entry: PactiumRecord; readonly inclusionProof: LedgerInclusionProof }> = [];
     for (const entry of appendedEntries) {
-      const idx = Number(entry.index);
+      const idx = Number(entry["index"]);
       const auditPath = await buildInclusionPath(0, nextSize, idx, nodeCache);
       items.push({
         entry,
@@ -651,7 +654,7 @@ export function createLedgerTransparencyLog(options: {
           proofType: PACTIUM_PROOF_TYPES.ledgerInclusion,
           index: idx,
           treeSize: nextSize,
-          leafHash: String(entry.leafHash),
+          leafHash: String(entry["leafHash"]),
           rootHash: nextRootHash,
           auditPath: Object.freeze(auditPath)
         })
@@ -749,8 +752,10 @@ export function createLedgerTransparencyLog(options: {
   }
 
   async function readEntry(index: number): Promise<PactiumRecord | null> {
-    const record = await storage.getProtocolObject(SCOPE_ENTRY, String(index), null);
-    return record ? asRecord(record) : null;
+    const record = await storage.getProtocolObject(SCOPE_ENTRY, String(index), missing);
+    if (record === missing && (index < 0 || index >= (await readMetadata()).size)) return null;
+    if (!isPlainObject(record) || !isValidHexHash(record["leafHash"])) throw new Error("Corrupt ledger entry: invalid leafHash.");
+    return record;
   }
 
   async function readHeadById(id?: string): Promise<PactiumLedgerHead | null> {

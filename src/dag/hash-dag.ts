@@ -118,8 +118,8 @@ export function validateBlindCommitAgainstPolicy(input: {
   readonly policy: ProofPolicyConfig;
   readonly existingCommitsByHash: ReadonlyMap<string, BlindCommit>;
   readonly existingCommitCount?: number;
-  readonly existingChildForParent?: (parentHash: string) => string | null;
-  readonly epochAuthKey?: Uint8Array;
+  readonly existingChildForParent?: ((parentHash: string) => string | null) | undefined;
+  readonly epochAuthKey?: Uint8Array | undefined;
   readonly now?: string;
 }): { readonly ok: boolean; readonly failures: readonly PactiumVerificationFailure[] } {
   const failures: PactiumVerificationFailure[] = [];
@@ -421,7 +421,7 @@ export function validateBlindCommitAgainstPolicy(input: {
           message: q.reason
         })
       );
-    } else if (q.core.commitHash !== commit.commitHash) {
+    } else if (q.core["commitHash"] !== commit.commitHash) {
       failures.push(
         createVerificationFailure({
           layer: "blind-commit",
@@ -451,9 +451,9 @@ export function validateBlindCommitAgainstPolicy(input: {
 export function verifyDagConsistency(input: {
   readonly commits: readonly BlindCommit[];
   readonly topologyMode: TopologyMode;
-  readonly trustedHeadHashes?: readonly string[];
-  readonly expectedEpochRoots?: Readonly<Record<string, string>>;
-  readonly compactedAncestorHashes?: ReadonlySet<string> | readonly string[];
+  readonly trustedHeadHashes?: readonly string[] | undefined;
+  readonly expectedEpochRoots?: Readonly<Record<string, string>> | undefined;
+  readonly compactedAncestorHashes?: ReadonlySet<string> | readonly string[] | undefined;
 }): DagConsistencyResult {
   const findings: DagEquivocationFinding[] = [];
   const byHash = new Map<string, BlindCommit>();

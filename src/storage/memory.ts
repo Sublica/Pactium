@@ -19,17 +19,17 @@ interface StoredBlockRecord {
   isRaw: boolean;
 }
 
-function cloneCanonical<T>(value: T): T {
+function cloneCanonical(value: unknown): unknown {
   if (value === null || value === undefined || typeof value !== "object") return value;
-  if (value instanceof Uint8Array) return value.slice() as unknown as T;
-  return canonicalDecode(canonicalEncode(value)) as unknown as T;
+  if (value instanceof Uint8Array) return value.slice();
+  return canonicalDecode(canonicalEncode(value));
 }
 
 /**
  * Pure TypeScript, zero-I/O in-memory `PactiumStoragePort`.
  * Works identically in Cloudflare Workers (`workerd`), browsers, Node, and containers.
  */
-export function createMemoryStoragePort(options: { readonly dataDir?: string } = {}): PactiumStoragePort {
+export function createMemoryStoragePort(options: { readonly dataDir?: string | undefined } = {}): PactiumStoragePort {
   const blocks = new Map<string, StoredBlockRecord>();
   const objects = new Map<string, Map<string, PactiumCanonicalValue>>();
   let closed = false;
@@ -74,7 +74,7 @@ export function createMemoryStoragePort(options: { readonly dataDir?: string } =
       const isRaw = value instanceof Uint8Array;
       const bytes = isRaw ? value.slice() : canonicalEncode(value);
       const cid = cidForBytes(bytes);
-      const refs = [...new Set(asArray<string>(opts.refs).map(String).filter(Boolean))].sort();
+      const refs = [...new Set(asArray<string>(opts["refs"]).map(String).filter(Boolean))].sort();
       const existing = blocks.get(cid);
       if (existing) {
         return {
@@ -89,10 +89,10 @@ export function createMemoryStoragePort(options: { readonly dataDir?: string } =
       }
       const record: StoredBlockRecord = {
         cid,
-        kind: String(opts.kind || (isRaw ? "raw" : "canonical")),
-        codec: String(opts.codec || (isRaw ? "raw-bytes" : "pactium-jcs")),
+        kind: String(opts["kind"] || (isRaw ? "raw" : "canonical")),
+        codec: String(opts["codec"] || (isRaw ? "raw-bytes" : "pactium-jcs")),
         refs,
-        createdAt: typeof opts.createdAt === "string" ? opts.createdAt : nowIso(),
+        createdAt: typeof opts["createdAt"] === "string" ? opts["createdAt"] : nowIso(),
         byteLength: bytes.byteLength,
         bytes,
         isRaw
@@ -161,7 +161,7 @@ export function createMemoryStoragePort(options: { readonly dataDir?: string } =
       assertOpen();
       const normalized = normalizeCanonicalValue(value);
       scopeMap(scope, true)!.set(key, normalized);
-      return cloneCanonical(normalized);
+      return normalizeCanonicalValue(normalized);
     },
 
     async getProtocolObject(scope: string, key: string, fallback: unknown = null): Promise<unknown> {
