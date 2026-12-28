@@ -344,28 +344,45 @@ export function createLedgerTransparencyLog(options: {
   }> {
     const meta = asRecord(await storage.getProtocolObject(SCOPE_META, "state", null));
     const size = Number(meta.size ?? 0);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      throw new Error(`Corrupt ledger metadata for ${ledgerId}: invalid size.`);
+    }
+    const rawRootHash = meta.rootHash;
+    const expectedRoot = typeof rawRootHash === "string" && rawRootHash.length > 0 ? rawRootHash : null;
+    if (size === 0 && expectedRoot !== null && expectedRoot !== emptyTreeHash()) {
+      throw new Error(`Corrupt ledger metadata for ${ledgerId}: non-empty rootHash for size 0.`);
+    }
+    if (size > 0 && expectedRoot !== null && !isValidHexHash(expectedRoot)) {
+      throw new Error(`Corrupt ledger metadata for ${ledgerId}: expected valid SHA-256 rootHash.`);
+    }
     const storedRange = meta.compactRange ? asRecord(meta.compactRange) : null;
     if (
       storedRange &&
       Number(storedRange.size) === size &&
-      Array.isArray(storedRange.hashes)
+      Array.isArray(storedRange.hashes) &&
+      storedRange.hashes.every((h) => typeof h === "string" && isValidHexHash(h))
     ) {
-      return {
-        meta,
-        range: createCompactRange({
-          size,
-          hashes: storedRange.hashes as string[]
-        })
-      };
+      const hydrated = createCompactRange({
+        size,
+        hashes: storedRange.hashes as string[]
+      });
+      if (expectedRoot !== null && hydrated.rootHash() !== expectedRoot) {
+        throw new Error(`Corrupt ledger frontier for ${ledgerId}: rootHash mismatch.`);
+      }
+      return { meta, range: hydrated };
     }
 
     // One-time lazy hydration for pre-upgrade ledgers that lack persisted compactRange/nodes.
     const range = createCompactRange();
     if (size > 0) {
       const stack: string[] = [];
+      const pendingNodes: { key: string; value: string }[] = [];
       for (let i = 0; i < size; i += 1) {
         const entry = asRecord(await storage.getProtocolObject(SCOPE_ENTRY, String(i), null));
         const leafHash = String(entry.leafHash || "");
+        if (!isValidHexHash(leafHash)) {
+          throw new Error(`Corrupt ledger entry ${i} for ${ledgerId}: invalid leafHash.`);
+        }
         nodeCache.set(nodeKey(0, i), leafHash);
         let current = leafHash;
         let count = i;
@@ -377,10 +394,16 @@ export function createLedgerTransparencyLog(options: {
           level += 1;
           const key = nodeKey(level, count);
           nodeCache.set(key, current);
-          await storage.putProtocolObject(SCOPE_NODE, key, current);
+          pendingNodes.push({ key, value: current });
         }
         stack.push(current);
         range.append(leafHash);
+      }
+      if (expectedRoot !== null && range.rootHash() !== expectedRoot) {
+        throw new Error(`Corrupt ledger state for ${ledgerId}: reconstructed root mismatch.`);
+      }
+      for (const node of pendingNodes) {
+        await storage.putProtocolObject(SCOPE_NODE, node.key, node.value);
       }
       await storage.putProtocolObject(SCOPE_META, "state", {
         ...meta,

@@ -203,11 +203,21 @@ export function signEnvelope<TCore extends object>(input: {
     );
   }
 
-  return Object.freeze({
-    ...(core as unknown as TCore),
+  const sealed: Record<string, unknown> = {
+    ...(core as unknown as Record<string, unknown>),
     v: ENVELOPE_VERSION_V1,
     cryptoSuite: PACTIUM_CRYPTO_SUITE,
     signatures: Object.freeze(signatures)
+  };
+  for (const key of Object.keys(sealed)) {
+    if (key.normalize("NFC") !== key) {
+      Reflect.deleteProperty(sealed, key);
+    }
+  }
+  return Object.freeze(sealed as unknown as TCore & {
+    readonly v: typeof ENVELOPE_VERSION_V1;
+    readonly cryptoSuite: typeof PACTIUM_CRYPTO_SUITE;
+    readonly signatures: readonly EnvelopeSignatureEntry[];
   });
 }
 
@@ -274,12 +284,62 @@ function validateSignatureEntry(value: unknown): {
   };
 }
 
+const STRICT_RFC3339_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(Z|([+-])(\d{2}):(\d{2}))$/u;
+
+function parseStrictRfc3339Nanos(raw: unknown): bigint | null {
+  if (typeof raw !== "string") return null;
+  const m = STRICT_RFC3339_RE.exec(raw);
+  if (m === null) return null;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const hour = Number(m[4]);
+  const minute = Number(m[5]);
+  const second = Number(m[6]);
+  const fracRaw = m[7] ?? "";
+  if (fracRaw.length > 9) return null;
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    return null;
+  }
+  const utcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const check = new Date(utcMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  let offsetMs = 0;
+  if (m[8] !== "Z") {
+    const sign = m[9] === "-" ? -1 : 1;
+    const offH = Number(m[10]);
+    const offM = Number(m[11]);
+    if (offH > 23 || offM > 59) return null;
+    offsetMs = sign * (offH * 60 + offM) * 60_000;
+  }
+  const nanosPart = BigInt(fracRaw.padEnd(9, "0"));
+  return BigInt(utcMs - offsetMs) * 1_000_000n + nanosPart;
+}
+
 function checkSignerWindow(
   signer: EligibleSigner,
   at?: string
 ): { ok: true } | { ok: false; code: string; reason: string } {
+  const hasWindow = Boolean(signer.revokedAt || signer.validFrom || signer.validTo);
+  if (!hasWindow) return { ok: true };
+  const atNanos = at ? parseStrictRfc3339Nanos(at) : null;
+  if (at && atNanos === null) {
+    return {
+      ok: false,
+      code: "invalid_timestamp",
+      reason: "Signing timestamp is not a valid strict RFC3339 timestamp."
+    };
+  }
   if (signer.revokedAt) {
-    if (!at || at >= signer.revokedAt) {
+    const revokedNanos = parseStrictRfc3339Nanos(signer.revokedAt);
+    if (revokedNanos === null || atNanos === null || atNanos >= revokedNanos) {
       return {
         ok: false,
         code: "signer_revoked",
@@ -287,19 +347,25 @@ function checkSignerWindow(
       };
     }
   }
-  if (signer.validFrom && (!at || at < signer.validFrom)) {
-    return {
-      ok: false,
-      code: "signer_not_yet_valid",
-      reason: `Signer ${signer.keyId} is not valid before ${signer.validFrom}.`
-    };
+  if (signer.validFrom) {
+    const validFromNanos = parseStrictRfc3339Nanos(signer.validFrom);
+    if (validFromNanos === null || atNanos === null || atNanos < validFromNanos) {
+      return {
+        ok: false,
+        code: "signer_not_yet_valid",
+        reason: `Signer ${signer.keyId} is not valid before ${signer.validFrom}.`
+      };
+    }
   }
-  if (signer.validTo && (!at || at > signer.validTo)) {
-    return {
-      ok: false,
-      code: "signer_expired",
-      reason: `Signer ${signer.keyId} expired at ${signer.validTo}.`
-    };
+  if (signer.validTo) {
+    const validToNanos = parseStrictRfc3339Nanos(signer.validTo);
+    if (validToNanos === null || atNanos === null || atNanos > validToNanos) {
+      return {
+        ok: false,
+        code: "signer_expired",
+        reason: `Signer ${signer.keyId} expired at ${signer.validTo}.`
+      };
+    }
   }
   return { ok: true };
 }
@@ -754,12 +820,19 @@ export function verifySignedReceipt(
     if (typeof result.core.expiresAt !== "string" || result.core.expiresAt.length === 0) {
       return { ok: false, code: "receipt_expires_at_invalid", reason: "Receipt expiresAt must be an ISO string." };
     }
-    if (options.now && options.now > result.core.expiresAt) {
-      return {
-        ok: false,
-        code: "receipt_expired",
-        reason: `Receipt expired at ${result.core.expiresAt}.`
-      };
+    if (options.now) {
+      const nowNanos = parseStrictRfc3339Nanos(options.now);
+      const expNanos = parseStrictRfc3339Nanos(result.core.expiresAt);
+      if (
+        (nowNanos !== null && expNanos !== null && nowNanos > expNanos) ||
+        (nowNanos === null || expNanos === null ? options.now > result.core.expiresAt : false)
+      ) {
+        return {
+          ok: false,
+          code: "receipt_expired",
+          reason: `Receipt expired at ${result.core.expiresAt}.`
+        };
+      }
     }
   }
   if (!isPlainObject(result.core.claims)) {

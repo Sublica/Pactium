@@ -175,9 +175,20 @@ export async function verifyProofEnvelope(
   // Verify embedded / stored proofRefs
   const registry = createDefaultProofVerifierRegistry(options.proofVerifiers ?? {});
   const maxProofBytes = Number(options.maxProofBytes ?? 0);
-  const proofRefs = asArray<PactiumRecord>(envelope.proofRefs);
+  const rawProofRefs: readonly unknown[] = Array.isArray(envelope.proofRefs) ? envelope.proofRefs : [];
 
-  for (const ref of proofRefs) {
+  for (const rawRef of rawProofRefs) {
+    if (!rawRef || typeof rawRef !== "object" || Array.isArray(rawRef)) {
+      failures.push(
+        createVerificationFailure({
+          layer: "proof",
+          code: "missing_proof_material",
+          evidenceRef: ""
+        })
+      );
+      continue;
+    }
+    const ref = rawRef as PactiumRecord;
     const proofType = safeText(ref.proofType);
     let material = ref.proof ? asRecord(ref.proof) : null;
     if (!material && options.storage && typeof ref.cid === "string") {

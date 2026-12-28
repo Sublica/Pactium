@@ -88,9 +88,13 @@ export function verifyTrackingCursor(
   cursor: PactiumRecord,
   context: { readonly head?: PactiumRecord; readonly orderRoot?: string } = {}
 ): boolean {
+  const rawCursor: unknown = cursor;
+  if (!rawCursor || typeof rawCursor !== "object" || Array.isArray(rawCursor)) {
+    return false;
+  }
   const head = asRecord(context.head);
   const orderRoot = safeText(context.orderRoot);
-  if (!cursor || cursor.protocol !== PACTIUM_PROTOCOL || cursor.cursorType !== "pactium.tracking-cursor") {
+  if (cursor.protocol !== PACTIUM_PROTOCOL || cursor.cursorType !== "pactium.tracking-cursor") {
     return false;
   }
   if (!CURSOR_SCOPES.has(String(cursor.scope))) return false;

@@ -1326,6 +1326,36 @@ export function createPactium(options: PactiumCoreOptions = {}): PactiumCore {
     },
 
     advanceTrustedHead(input: PactiumRecord = {}) {
+      const rawNewHead = input.newHead;
+      if (rawNewHead !== undefined) {
+        const rec = rawNewHead && typeof rawNewHead === "object" && !Array.isArray(rawNewHead)
+          ? (rawNewHead as PactiumRecord)
+          : null;
+        if (
+          rec === null ||
+          !Number.isSafeInteger(rec.size) ||
+          Number(rec.size) < 0 ||
+          typeof rec.rootHash !== "string" ||
+          rec.rootHash.length === 0
+        ) {
+          return {
+            protocol: PACTIUM_PROTOCOL,
+            ok: false,
+            failures: [
+              {
+                protocol: PACTIUM_PROTOCOL,
+                layer: "trusted-head",
+                code: "invalid_new_head",
+                severity: "error",
+                message: "newHead must be a valid Ledger head summary.",
+                evidenceRef: "",
+                repairable: false,
+                details: {}
+              }
+            ]
+          };
+        }
+      }
       return advanceTrustedLedgerHead(input as Parameters<typeof advanceTrustedLedgerHead>[0]);
     },
 
