@@ -207,7 +207,6 @@ async function verifyToolingSurface(files, findings) {
   const expectedScripts = {
     build: "tsc -p tsconfig.json",
     typecheck: "tsc -p tsconfig.json --noEmit",
-    start: "pactium serve",
     "release:prepare": "node scripts/prepare-release.mjs",
     "docs:sync-version": "node scripts/update-published-doc-versions.mjs --write",
     test: 'npm run build && node --test "tests/pactium/*.test.mjs"',
@@ -244,31 +243,6 @@ async function verifyToolingSurface(files, findings) {
       types: "./dist/index.d.ts",
       import: "./dist/index.js",
       default: "./dist/index.js"
-    },
-    "./storage/memory": {
-      types: "./dist/storage/memory.d.ts",
-      import: "./dist/storage/memory.js",
-      default: "./dist/storage/memory.js"
-    },
-    "./storage/do-sqlite": {
-      types: "./dist/storage/do-sqlite.d.ts",
-      import: "./dist/storage/do-sqlite.js",
-      default: "./dist/storage/do-sqlite.js"
-    },
-    "./storage/d1": {
-      types: "./dist/storage/d1.d.ts",
-      import: "./dist/storage/d1.js",
-      default: "./dist/storage/d1.js"
-    },
-    "./storage/node-sqlite": {
-      types: "./dist/storage/node-sqlite.d.ts",
-      import: "./dist/storage/node-sqlite.js",
-      default: "./dist/storage/node-sqlite.js"
-    },
-    "./http": {
-      types: "./dist/http.d.ts",
-      import: "./dist/http.js",
-      default: "./dist/http.js"
     },
     "./package.json": "./package.json"
   };
@@ -521,6 +495,7 @@ async function verifyDesignImplementationAnchors(findings) {
     "src/index.ts",
     "src/protocol/constants.ts",
     "src/protocol/hashing.ts",
+    "src/protocol/policy.ts",
     "src/canonical/jcs.ts",
     "src/canonical/cbor.ts",
     "src/crypto/mldsa87.ts",
@@ -529,19 +504,11 @@ async function verifyDesignImplementationAnchors(findings) {
     "src/mpc/blind-token.ts",
     "src/dag/hash-dag.ts",
     "src/snapshot/snapshot-proof.ts",
-    "src/storage/memory.ts",
-    "src/storage/do-sqlite.ts",
-    "src/storage/d1.ts",
-    "src/storage/node-sqlite.ts",
-    "src/ledger/transparency-log.ts",
+    "src/proof/merkle.ts",
+    "src/proof/signed-head.ts",
     "src/index-engine/snapshot-merkle-index.ts",
-    "src/core/pactium-core.ts",
     "src/proof/envelope.ts",
     "src/proof/bundle.ts",
-    "src/repair/planner.ts",
-    "src/maintenance/task-engine.ts",
-    "src/quality/profile-runner.ts",
-    "src/http.ts",
     "bin/pactium.mjs",
     "package.json"
   ].map(readText));
@@ -553,33 +520,23 @@ async function verifyDesignImplementationAnchors(findings) {
       adr: "docs/adr/0016-use-pactium-canonical-json-values.md"
     },
     {
-      design: "Storage Port",
-      code: ["createMemoryStoragePort", "createDurableObjectSqliteStoragePort", "createD1StoragePort", "createNodeSqliteStoragePort", "putBlock", "getBlock"],
-      adr: "docs/adr/0014-storage-port-with-local-backend.md"
-    },
-    {
-      design: "Ledger Transparency Log",
-      code: ["createLedgerTransparencyLog", "createLedgerInclusionProof", "verifyLedgerConsistencyProof"],
+      design: "Merkle Frontier and Transparency Proofs",
+      code: ["createCompactRange", "createLedgerInclusionProof", "verifyLedgerConsistencyProof", "createSubtreeInclusionProof"],
       adr: "docs/adr/0006-use-transparency-log-for-ledger.md"
     },
     {
       design: "Verifiable Index Engine",
-      code: ["createVerifiableIndexEngine", "verifyProof", "readSnapshot"],
+      code: ["createVerifiableIndexEngine", "verifyIndexProof", "readSnapshot", "createMemoryBlockStore"],
       adr: "docs/adr/0004-share-the-verifiable-index-engine.md"
     },
     {
-      design: "Operation Lifecycle",
-      code: ["beginOperationIntent", "appendOperationOutcome", "lookupOpenIntent", "lookupOutcome"],
-      adr: "docs/adr/0039-expose-operation-lifecycle-primitives.md"
-    },
-    {
-      design: "Workspace Projection",
-      code: ["getWorkspaceProjection", "proveWorkspaceMembership"],
-      adr: "docs/adr/0018-use-global-ledger-with-workspace-projections.md"
+      design: "Hash-DAG and Snapshot Compaction",
+      code: ["createBlindCommit", "verifyDagConsistency", "planDagCausalCompaction", "createSnapshotProof", "verifySnapshotProof"],
+      adr: "docs/adr/0052-pactium-verifiable-protocol-model.md"
     },
     {
       design: "Proof Envelope and Proof Bundle",
-      code: ["verifyProofEnvelope", "verifyProofBundle", "exportProofBundle"],
+      code: ["verifyProofEnvelope", "verifyProofBundle", "buildProofBundle"],
       adr: "docs/adr/0025-return-proof-refs-and-export-proof-bundles.md"
     },
     {
@@ -737,23 +694,18 @@ async function verifyDocumentImplementationDrift(findings) {
   const sourceText = await Promise.all([
     "src/protocol/constants.ts",
     "src/protocol/hashing.ts",
+    "src/protocol/policy.ts",
     "src/canonical/jcs.ts",
-    "src/storage/memory.ts",
-    "src/storage/do-sqlite.ts",
-    "src/storage/d1.ts",
-    "src/storage/node-sqlite.ts",
-    "src/ledger/transparency-log.ts",
+    "src/dag/hash-dag.ts",
+    "src/snapshot/snapshot-proof.ts",
+    "src/proof/merkle.ts",
+    "src/proof/signed-head.ts",
     "src/index-engine/snapshot-merkle-index.ts",
-    "src/core/pactium-core.ts",
     "src/proof/envelope.ts",
     "src/proof/bundle.ts",
-    "src/repair/planner.ts",
-    "src/maintenance/task-engine.ts",
-    "src/quality/profile-runner.ts",
     "package.json"
   ].map(readText));
   const code = sourceText.join("\n");
-  const packageText = JSON.stringify(packageJson);
 
   // Runtime constant carries a literal that the release-preparation flow checks.
   const versionPins = {
@@ -769,17 +721,6 @@ async function verifyDocumentImplementationDrift(findings) {
         "PACTIUM_PACKAGE_VERSION must equal package.json version."
       );
     }
-  }
-
-  const storageAdr = await readIfExists("docs/adr/0014-storage-port-with-local-backend.md");
-  const hasSqliteImplementation = /sqlite|better-sqlite|Database\(/i.test(`${code}\n${packageText}`);
-  if (!hasSqliteImplementation && /filesystem\/SQLite/i.test(storageAdr)) {
-    addFinding(
-      findings,
-      "docs/adr/0014-storage-port-with-local-backend.md",
-      "sqlite_storage_claim_without_implementation",
-      "Docs must not claim a SQLite storage backend unless SQLite code or dependencies exist."
-    );
   }
 
   const profile = await readIfExists("docs/protocols/PROFILE.md");

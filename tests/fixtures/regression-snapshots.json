@@ -6,31 +6,6 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./storage/memory": {
-      "types": "./dist/storage/memory.d.ts",
-      "import": "./dist/storage/memory.js",
-      "default": "./dist/storage/memory.js"
-    },
-    "./storage/do-sqlite": {
-      "types": "./dist/storage/do-sqlite.d.ts",
-      "import": "./dist/storage/do-sqlite.js",
-      "default": "./dist/storage/do-sqlite.js"
-    },
-    "./storage/d1": {
-      "types": "./dist/storage/d1.d.ts",
-      "import": "./dist/storage/d1.js",
-      "default": "./dist/storage/d1.js"
-    },
-    "./storage/node-sqlite": {
-      "types": "./dist/storage/node-sqlite.d.ts",
-      "import": "./dist/storage/node-sqlite.js",
-      "default": "./dist/storage/node-sqlite.js"
-    },
-    "./http": {
-      "types": "./dist/http.d.ts",
-      "import": "./dist/http.js",
-      "default": "./dist/http.js"
-    },
     "./package.json": "./package.json"
   },
   "rootExports": [
@@ -54,8 +29,6 @@
     "ML_DSA_87_SPKI_HEADER_HEX",
     "PACTIUM_BUNDLE_ENCODING",
     "PACTIUM_CRYPTO_SUITE",
-    "PACTIUM_HTTP_MAX_BODY_BYTES",
-    "PACTIUM_HTTP_PROTOCOL",
     "PACTIUM_INDEX_ENGINE",
     "PACTIUM_INDEX_SPLITTER",
     "PACTIUM_PACKAGE_VERSION",
@@ -70,9 +43,7 @@
     "PactiumCborError",
     "PactiumLifecycleError",
     "ProofPolicyError",
-    "advanceTo",
     "advanceTrustedHead",
-    "assertAppendCondition",
     "buildProofBundle",
     "bytesToHex",
     "canonicalDecode",
@@ -94,27 +65,20 @@
     "computeSnapshotTransitionHash",
     "concatBytes",
     "constantTimeBytesEqual",
-    "covers",
-    "createAppendCondition",
-    "createAppendOnlyEventLog",
     "createBlindCommit",
     "createBlindCommitmentPolicy",
     "createCompactRange",
-    "createContentAddressedStore",
     "createDefaultProofVerifierRegistry",
     "createId",
     "createLedgerConsistencyProof",
     "createLedgerInclusionProof",
-    "createLedgerTransparencyLog",
-    "createMaintenanceTaskEngine",
-    "createMemoryStoragePort",
-    "createPactium",
-    "createRepairPlanner",
+    "createMemoryBlockStore",
+    "createProofRef",
     "createSignedReceipt",
     "createSnapshotProof",
-    "createStateCommitStore",
     "createStructuredFactPolicy",
-    "createTrackingCursor",
+    "createSubtreeConsistencyProof",
+    "createSubtreeInclusionProof",
     "createVerifiableIndexEngine",
     "createVerificationFailure",
     "createVerifierManifest",
@@ -131,6 +95,7 @@
     "encodeStandardBase64",
     "extractEnvelopeCore",
     "extractRawMlDsa87PublicKeyFromSpki",
+    "finalizeEnvelope",
     "generateMlDsa87KeyPair",
     "gf256Add",
     "gf256Div",
@@ -147,15 +112,15 @@
     "ledgerHeadSigningPayload",
     "ledgerLeafHash",
     "ledgerNodeHash",
+    "materializeExtension",
     "normalizeCanonicalValue",
     "normalizeEnvelopeDomain",
     "parseStrictCanonicalJson",
+    "planDagCausalCompaction",
     "protocolHash",
     "protocolHashHex",
     "randomBytes",
     "randomUuid",
-    "runPactiumQualityGateProfile",
-    "samePositionAs",
     "sha256Async",
     "sha256Bytes",
     "signEnvelope",
@@ -183,36 +148,14 @@
     "verifySignedEnvelope",
     "verifySignedEnvelopeSync",
     "verifySignedReceipt",
-    "verifySnapshotProof",
-    "verifyTrackingCursor"
+    "verifySnapshotProof"
   ],
   "declarations": {
     "dist/index.d.ts": {
-      "sha256": "6246918162f45bc3ab4f6ad123abdaa4a29dfdacd9f4a7911f8cfc1acd878c8e",
-      "byteLength": 5923
-    },
-    "dist/http.d.ts": {
-      "sha256": "3ed55fa74ad95922a17ee55537f7e71a980e72cf2f671da289c5417a3d4063be",
-      "byteLength": 1806
-    },
-    "dist/storage/memory.d.ts": {
-      "sha256": "8f0263b3b0b2ca09432f284bcb246c89bb828caa991e72638163cb80f63c3d29",
-      "byteLength": 454
-    },
-    "dist/storage/do-sqlite.d.ts": {
-      "sha256": "82300224a4cc8f8e1914688f69f5ecdd37c11b49ae7907f50f6e62da6ae1d123",
-      "byteLength": 1608
-    },
-    "dist/storage/d1.d.ts": {
-      "sha256": "7e8c72012e9794e48d00103f99e7704d3393d247003699555d8347d09676d217",
-      "byteLength": 1301
-    },
-    "dist/storage/node-sqlite.d.ts": {
-      "sha256": "1ad50addd84d96a4d20a20d7b42e48c56a08c55a9fa9d01e547d67b2c2b7f6de",
-      "byteLength": 1149
+      "sha256": "8b5b1a2e7e1e6bd72e3fb8c62a096d64bdb2ac36a1128d6c2d410778ec36f47b",
+      "byteLength": 5149
     }
   },
-  "oldRootExportsAbsent": true,
   "profile": {
     "protocol": "pactium.v1",
     "schema": "pactium.v1.schema.latest",
@@ -256,11 +199,10 @@
   "proofBundle": {
     "ok": true,
     "bundleType": "pactium.proof-bundle.indexed",
-    "blockCount": 4,
+    "blockCount": 3,
     "criticalExtensions": []
   },
   "failureCodes": [
-    "derived_index_missing",
-    "rebuild-derived-index"
+    "derived_index_missing"
   ]
 }

@@ -5,16 +5,16 @@ Pactium is a host-neutral proof-first protocol substrate. Meshrix is an independ
 ## System Overview
 
 ```text
-Host framework or service
-  -> pactium / pactium/http
-       -> Pactium Core
-            -> Canonical Value + Protocol Hash
-            -> Operation Ledger Transparency Log
-            -> Shared Verifiable Index Engine
-            -> Lifecycle, workspace, state, and checkpoint structures
-            -> Proof Envelopes, Extensions, and Bundles
-            -> Repair Planner + explicit Maintenance Task Engine
-            -> Storage Port -> in-memory / JSON / SQLite
+Host framework or service (owns persistence, transport, authorization)
+  -> pactium (pure zero-I/O root export)
+       -> Canonical Value (JCS / CBOR) + Protocol Hash
+       -> ML-DSA-87 Envelopes, Quorum Policies & Receipts
+       -> Shamir GF(256) & Epoch Blind Membership Write Tokens
+       -> Hash-DAG Blind Commitments & Causal Compaction Planner
+       -> Snapshot Proof Verification
+       -> RFC 6962 Compact Range Merkle Frontier & Subtree Proofs
+       -> Shared Verifiable Index Engine (Canonical Prolly Tree)
+       -> Proof Envelopes, Extensions, and Offline Proof Bundles
 ```
 
 The package root is the public composition boundary. Host-specific semantics remain above it; storage-specific mechanics remain below the Storage Port.
@@ -196,7 +196,7 @@ Each domain adapter normalizes its domain-specific keys and values into canonica
 
 ## Current Implementation Status
 
-The current `src/` implementation is the host-neutral proof-first package surface. The package root exports the protocol API and `pactium/http` exports its host-controlled transport adapter.
+The current `src/` implementation is a strictly zero-I/O, host-neutral proof-first protocol substrate (`"."` and `"./package.json"` exports only). Storage drivers, HTTP servers, schedulers, and repair execution live exclusively in embedding hosts.
 
 The implementation follows the package protocol documents:
 

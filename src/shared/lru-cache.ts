@@ -9,22 +9,12 @@ export interface PactiumWeightedLruCache<Key = unknown, Value = unknown> {
   keys(): IterableIterator<Key>;
 }
 
-export function cacheGet<Key, Value>(cache: Map<Key, Value>, key: Key): Value | undefined {
+function cacheGet<Key, Value>(cache: Map<Key, Value>, key: Key): Value | undefined {
   if (!cache.has(key)) return undefined;
   const value = cache.get(key)!;
   cache.delete(key);
   cache.set(key, value);
   return value;
-}
-
-export function cacheSet<Key, Value>(cache: Map<Key, Value>, key: Key, value: Value, limit: number): void {
-  if (cache.has(key)) cache.delete(key);
-  cache.set(key, value);
-  while (cache.size > limit) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) cache.delete(oldest);
-    else break;
-  }
 }
 
 export function createWeightedLruCache<Key = unknown, Value = unknown>(options: {

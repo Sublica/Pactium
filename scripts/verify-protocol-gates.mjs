@@ -6,20 +6,24 @@ import { parseArgs } from "node:util";
 import {
   PACTIUM_PROTOCOL,
   PACTIUM_PROTOCOL_PROFILE,
+  PACTIUM_SCHEMA_VERSION,
+  buildProofBundle,
   canonicalString,
+  createCompactRange,
   createLedgerConsistencyProof,
   createLedgerInclusionProof,
-  createLedgerTransparencyLog,
-  createMemoryStoragePort,
-  createPactium,
-  createRepairPlanner,
+  createMemoryBlockStore,
+  createProofRef,
+  createSubtreeConsistencyProof,
+  createSubtreeInclusionProof,
   createVerifiableIndexEngine,
   createVerificationFailure,
   emptyTreeHash,
+  finalizeEnvelope,
   ledgerLeafHash,
   ledgerNodeHash,
+  materializeExtension,
   protocolHash,
-  runPactiumQualityGateProfile,
   utf8Encode,
   verifyLedgerConsistencyProof,
   verifyLedgerInclusionProof,
@@ -31,15 +35,6 @@ const root = process.cwd();
 const fixturesDir = path.join(root, "tests", "fixtures");
 const vectorPath = path.join(fixturesDir, "proof-vectors.json");
 const snapshotPath = path.join(fixturesDir, "regression-snapshots.json");
-
-const oldRootExports = [
-  "createOperationLedger",
-  "createCheckpointTreeStore",
-  "createMerkleStateSubstrate",
-  "checkpointTreeId",
-  "startCheckpointTree",
-  "createPactiumKernel"
-];
 
 function stable(value) {
   return `${JSON.stringify(value, null, 2)}\n`;
@@ -92,7 +87,7 @@ async function buildProofVectors() {
     size: 2,
     rootHash: ledgerNodeHash(leafHashes[0], leafHashes[1])
   };
-  const indexEngine = createVerifiableIndexEngine({ storage: createMemoryStoragePort(), domain: "vector" });
+  const indexEngine = createVerifiableIndexEngine({ domain: "vector" });
   const index = await indexEngine.createIndex([
     { key: "alpha", valueRef: "ref:alpha", valueHash: protocolHash("block", "alpha") },
     { key: "omega", valueRef: "ref:omega", valueHash: protocolHash("block", "omega") }
@@ -108,9 +103,32 @@ async function buildProofVectors() {
     { domain: "vector-chunk-boundary" }
   );
   const chunkFixtureSnapshot = await indexEngine.readSnapshot(chunkFixture.root);
-  const ledger = createLedgerTransparencyLog({ storage: createMemoryStoragePort() });
-  const first = await ledger.append({ factType: "operation.intent", deterministic: true }, { timestamp: "2026-01-01T00:00:00.000Z" });
-  const second = await ledger.append({ factType: "operation.outcome", deterministic: true }, { timestamp: "2026-01-01T00:00:01.000Z" });
+
+  const frontier = createCompactRange();
+  const subtrees = new Map();
+  for (const node of frontier.append(leafHashes[0])) {
+    subtrees.set(`${node.level}:${node.index}`, node.hash);
+  }
+  const firstHead = { protocol: PACTIUM_PROTOCOL, size: frontier.size, rootHash: frontier.rootHash() };
+  for (const node of frontier.append(leafHashes[1])) {
+    subtrees.set(`${node.level}:${node.index}`, node.hash);
+  }
+  const secondHead = { protocol: PACTIUM_PROTOCOL, size: frontier.size, rootHash: frontier.rootHash() };
+  const getSubtreeHash = (level, idx) => subtrees.get(`${level}:${idx}`) ?? null;
+  const runtimeInc = await createSubtreeInclusionProof({
+    treeSize: secondHead.size,
+    index: 1,
+    expectedRootHash: secondHead.rootHash,
+    getSubtreeHash
+  });
+  const runtimeCons = await createSubtreeConsistencyProof({
+    firstSize: firstHead.size,
+    secondSize: secondHead.size,
+    expectedFirstRootHash: firstHead.rootHash,
+    expectedSecondRootHash: secondHead.rootHash,
+    getSubtreeHash
+  });
+
   return {
     protocol: PACTIUM_PROTOCOL,
     canonical: {
@@ -132,16 +150,16 @@ async function buildProofVectors() {
         oldHead: { protocol: PACTIUM_PROTOCOL, size: 1, rootHash: leafHashes[0] },
         newEntries: [{ leafHash: leafHashes[0] }, { leafHash: leafHashes[1] }]
       }),
-      runtimeInclusionOk: verifyLedgerInclusionProof({ head: second.head, proof: second.inclusionProof }),
-      runtimeConsistencyOk: verifyLedgerConsistencyProof({ oldHead: first.head, newHead: second.head, proof: second.consistencyProof })
+      runtimeInclusionOk: verifyLedgerInclusionProof({ head: secondHead, proof: runtimeInc }),
+      runtimeConsistencyOk: verifyLedgerConsistencyProof({ oldHead: firstHead, newHead: secondHead, proof: runtimeCons })
     },
     index: {
       root: index.root,
       chunkBoundaries: index.chunkBoundaries,
       membership,
       nonMembership,
-      membershipOk: indexEngine.verifyProof(membership),
-      nonMembershipOk: indexEngine.verifyProof(nonMembership),
+      membershipOk: indexEngine.verifyProof(membership, { expectedDomain: indexEngine.domain, expectedRootHash: index.rootHash }),
+      nonMembershipOk: indexEngine.verifyProof(nonMembership, { expectedDomain: indexEngine.domain, expectedRootHash: index.rootHash }),
       deterministicChunkFixture: {
         root: chunkFixture.root,
         rootHash: chunkFixture.rootHash,
@@ -161,14 +179,7 @@ async function buildProofVectors() {
 
 async function buildRegressionSnapshots() {
   const rootExports = Object.keys(await import("../dist/index.js")).sort();
-  const declarationFiles = [
-    "dist/index.d.ts",
-    "dist/http.d.ts",
-    "dist/storage/memory.d.ts",
-    "dist/storage/do-sqlite.d.ts",
-    "dist/storage/d1.d.ts",
-    "dist/storage/node-sqlite.d.ts"
-  ];
+  const declarationFiles = ["dist/index.d.ts"];
   const declarations = Object.fromEntries(
     await Promise.all(
       declarationFiles.map(async (file) => {
@@ -183,22 +194,36 @@ async function buildRegressionSnapshots() {
       })
     )
   );
-  const pactium = createPactium({ storage: createMemoryStoragePort() });
-  const envelope = await pactium.recordOperation({
-    operationId: "snapshot",
-    workspaceId: "snap",
-    extensions: [
-      {
-        name: "host.snapshot",
-        critical: false,
-        value: { copyType: "synthetic", value: "snapshot" }
-      }
-    ]
+  const blocks = createMemoryBlockStore();
+  const factBlock = await blocks.putBlock({ factType: "operation.receipt", operationId: "snapshot" });
+  const leafHash = ledgerLeafHash({ factCid: factBlock.cid });
+  const incProof = createLedgerInclusionProof({ leafHashes: [leafHash], index: 0 });
+  const proofRef = await createProofRef(blocks, incProof);
+  const ext = await materializeExtension(blocks, {
+    name: "host.snapshot",
+    critical: false,
+    value: { copyType: "synthetic", value: "snapshot" }
   });
-  const bundle = await pactium.exportProofBundle(envelope);
+  const envelope = finalizeEnvelope({
+    envelopeKind: "receipt",
+    factType: "operation.receipt",
+    factId: "rcpt_snapshot",
+    factRef: { cid: factBlock.cid },
+    ledgerHead: {
+      protocol: PACTIUM_PROTOCOL,
+      schema: PACTIUM_SCHEMA_VERSION,
+      size: 1,
+      rootHash: leafHash,
+      root: leafHash
+    },
+    proofRefs: [proofRef],
+    extensions: [ext],
+    createdAt: "2026-01-01T00:00:00.000Z"
+  });
+  const bundle = await buildProofBundle({ envelope, blocks });
   const bundleResult = await verifyProofBundle(bundle);
   const failure = createVerificationFailure({
-    layer: "workspace-projection",
+    layer: "index",
     code: "derived_index_missing",
     repairable: true
   });
@@ -207,7 +232,6 @@ async function buildRegressionSnapshots() {
     packageExports: packageJson.exports,
     rootExports,
     declarations,
-    oldRootExportsAbsent: oldRootExports.every((name) => !rootExports.includes(name)),
     profile: PACTIUM_PROTOCOL_PROFILE,
     proofBundle: {
       ok: bundleResult.ok,
@@ -215,10 +239,7 @@ async function buildRegressionSnapshots() {
       blockCount: (bundle.index || []).length,
       criticalExtensions: bundle.manifest.criticalExtensions
     },
-    failureCodes: [
-      failure.code,
-      ...createRepairPlanner().plan([failure]).tasks.map((task) => task.action)
-    ]
+    failureCodes: [failure.code]
   };
 }
 
@@ -239,7 +260,7 @@ async function runPropertyGates(seed) {
       valueHash: protocolHash("block", { run, index })
     }));
     const shuffled = [...entries].sort(() => random() - 0.5);
-    const engine = createVerifiableIndexEngine({ storage: createMemoryStoragePort(), domain: `property-${run}` });
+    const engine = createVerifiableIndexEngine({ domain: `property-${run}` });
     const left = await engine.createIndex(entries);
     const right = await engine.createIndex(shuffled);
     if (left.root !== right.root) {
@@ -247,7 +268,7 @@ async function runPropertyGates(seed) {
     }
     for (const key of ["k-0", "k-31", "missing"]) {
       const proof = await engine.prove(left.root, key);
-      if (!engine.verifyProof(proof)) {
+      if (!engine.verifyProof(proof, { expectedDomain: engine.domain, expectedRootHash: left.rootHash })) {
         throw new Error(`Index proof property failed with seed ${seed}.`);
       }
     }
@@ -255,45 +276,38 @@ async function runPropertyGates(seed) {
   return { seed, runs: 50 };
 }
 
-async function runPressureGates(full, progress) {
-  const profiles = full
-    ? {
-        "api:operation-lifecycle": { operations: 2000 },
-        "api:index-engine": {
-          operations: 10000,
-          membershipProofs: 1000,
-          nonMembershipProofs: 1000,
-          requireDiff: true
-        },
-        "api:proof-bundle": { operations: 500 },
-        "api:recovery": { operations: 500 }
-      }
-    : {
-        "api:operation-lifecycle": { operations: 20 },
-        "api:index-engine": {
-          operations: 256,
-          membershipProofs: 50,
-          nonMembershipProofs: 50,
-          requireDiff: true
-        },
-        "api:proof-bundle": { operations: 10 },
-        "api:recovery": { operations: 20 }
-      };
-  const results = [];
-  const progressInterval = full ? 500 : 0;
-  const onProgress =
-    full || progress ? (event) => process.stderr.write(`${stable({ event: "pressure-progress", ...event })}`) : null;
-  for (const [profile, options] of Object.entries(profiles)) {
-    results.push(
-      await runPactiumQualityGateProfile({
-        profile,
-        ...options,
-        progressInterval,
-        onProgress
-      })
-    );
+async function runPressureGates(full) {
+  const count = full ? 2500 : 256;
+  const startedAt = Date.now();
+  const engine = createVerifiableIndexEngine({ domain: "pressure-index" });
+  const entries = Array.from({ length: count }, (_, i) => ({
+    key: `k:${String(i).padStart(6, "0")}`,
+    valueRef: `ref:${i}`,
+    valueHash: protocolHash("block", { i })
+  }));
+  const idx = await engine.createIndex(entries);
+  const sampleCount = Math.min(count, full ? 500 : 50);
+  for (let i = 0; i < sampleCount; i += 1) {
+    const mp = await engine.prove(idx.root, entries[i].key);
+    if (!engine.verifyProof(mp, { expectedDomain: engine.domain, expectedRootHash: idx.rootHash })) throw new Error(`Membership proof failed at ${i}`);
+    const nmp = await engine.prove(idx.root, `missing:${String(i).padStart(6, "0")}`);
+    if (!engine.verifyProof(nmp, { expectedDomain: engine.domain, expectedRootHash: idx.rootHash })) throw new Error(`Non-membership proof failed at ${i}`);
   }
-  return { full, results };
+  const updated = await engine.put(idx.root, "k:diff-added", { valueRef: "ref:diff" });
+  const diff = await engine.diff(idx.root, updated.root);
+  if (diff.length !== 1) throw new Error("Index diff failed.");
+  return {
+    full,
+    results: [
+      {
+        protocol: PACTIUM_PROTOCOL,
+        profile: "api:index-engine",
+        ok: true,
+        operations: count,
+        elapsedMs: Date.now() - startedAt
+      }
+    ]
+  };
 }
 
 async function assertGoldenVectorsPresent() {
@@ -304,7 +318,8 @@ async function assertGoldenVectorsPresent() {
     "signed-envelope.json",
     "mpc-shamir-and-blind-token.json",
     "hash-dag-and-blind-commit.json",
-    "snapshot-proof.json"
+    "snapshot-proof.json",
+    "snapshot-proof-ledger-anchored.json"
   ];
   for (const file of required) {
     await fs.access(path.join(root, "vectors", "v1", file));
@@ -316,7 +331,6 @@ async function main() {
     options: {
       "property-seed": { type: "string", default: "20260619" },
       "full-pressure": { type: "boolean", default: false },
-      "pressure-progress": { type: "boolean" },
       "update-fixtures": { type: "boolean" }
     }
   });
@@ -332,26 +346,8 @@ async function main() {
   }
 
   await assertGoldenVectorsPresent();
-  const rootExports = Object.keys(await import("../dist/index.js"));
-  for (const name of oldRootExports) {
-    if (rootExports.includes(name)) {
-      throw new Error(`Old storage-first root export remains: ${name}`);
-    }
-  }
   const allowedExports = Object.keys(packageJson.exports).sort();
-  assertDeepEqual(
-    allowedExports,
-    [
-      ".",
-      "./http",
-      "./package.json",
-      "./storage/d1",
-      "./storage/do-sqlite",
-      "./storage/memory",
-      "./storage/node-sqlite"
-    ],
-    "package exports"
-  );
+  assertDeepEqual(allowedExports, [".", "./package.json"], "package exports");
 
   const vectors = await buildProofVectors();
   const snapshots = await buildRegressionSnapshots();
@@ -370,7 +366,7 @@ async function main() {
   assertDeepEqual(vectors, await readFixture(vectorPath), "proof vectors");
   assertDeepEqual(snapshots, await readFixture(snapshotPath), "regression snapshots");
   const properties = await runPropertyGates(seed);
-  const pressure = await runPressureGates(values["full-pressure"], values["pressure-progress"]);
+  const pressure = await runPressureGates(values["full-pressure"]);
   process.stdout.write(
     stable({
       ok: true,

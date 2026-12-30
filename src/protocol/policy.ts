@@ -1,11 +1,11 @@
-import { MAX_ENVELOPE_SIGNATURES } from "../protocol/constants.js";
+import { MAX_ENVELOPE_SIGNATURES } from "./constants.js";
 import type {
   BlindCommitmentPolicyConfig,
   EligibleSigner,
   ProofPolicyConfig,
   QuorumPolicyConfig,
   SnapshotPolicyConfig
-} from "../protocol/types.js";
+} from "./types.js";
 
 export class ProofPolicyError extends Error {
   readonly code: string;

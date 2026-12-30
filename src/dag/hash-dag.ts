@@ -6,12 +6,14 @@ import type {
   BlindCommit,
   BlindCommitCore,
   BlindWriteToken,
+  DagCompactionPlanResult,
   DagConsistencyResult,
   DagEquivocationFinding,
   PactiumCanonicalValue,
   PactiumVerificationFailure,
   ProofPolicyConfig,
   SignedEnvelope,
+  SnapshotDeltaEntry,
   TopologyMode
 } from "../protocol/types.js";
 import { isCidSha256, isSha256PrefixedHex, nowIso } from "../shared/records.js";
@@ -684,5 +686,143 @@ export function verifyDagConsistency(input: {
     topologyMode: input.topologyMode,
     heads: Object.freeze(heads),
     findings: Object.freeze(findings)
+  };
+}
+
+/**
+ * Pure zero-I/O causal-closure planner for snapshot delta compaction.
+ *
+ * Walks backwards strictly from `parentHeadHashes` so concurrent branches sharing
+ * sequence numbers in `[fromSeq, toSeq]` are NEVER pruned, verifies that all
+ * declared `deltas` lie inside that causal closure, computes the new compacted
+ * frontier anchors (`compactedAnchors`), and verifies post-compaction DAG consistency.
+ */
+export function planDagCausalCompaction(input: {
+  readonly commits: readonly BlindCommit[];
+  readonly topologyMode: TopologyMode;
+  readonly fromSeq: number;
+  readonly toSeq: number;
+  readonly parentHeadHashes: readonly string[];
+  readonly deltas?: readonly SnapshotDeltaEntry[] | undefined;
+  readonly priorCompactedAnchors?: readonly string[] | undefined;
+}): DagCompactionPlanResult {
+  const commitsMap = new Map<string, BlindCommit>();
+  for (const commit of input.commits) {
+    commitsMap.set(commit.commitHash, commit);
+  }
+  const remainingMap = new Map(commitsMap);
+  const protectedHeads = new Set(input.parentHeadHashes);
+
+  const causalClosure = new Set<string>();
+  const walkQueue = [...input.parentHeadHashes];
+  while (walkQueue.length > 0) {
+    const hash = walkQueue.pop()!;
+    if (causalClosure.has(hash)) continue;
+    const commit = commitsMap.get(hash);
+    if (!commit) continue;
+    causalClosure.add(hash);
+    for (const pHash of commit.parentHashes) {
+      if (commitsMap.has(pHash) && !causalClosure.has(pHash)) {
+        walkQueue.push(pHash);
+      }
+    }
+  }
+
+  if (input.deltas && input.deltas.length > 0) {
+    for (const delta of input.deltas) {
+      if (!commitsMap.has(delta.commitHash)) {
+        return {
+          ok: false,
+          prunedCommitHashes: [],
+          remainingCommitCount: commitsMap.size,
+          heads: [],
+          compactedAnchors: [...(input.priorCompactedAnchors ?? [])].sort(compareUtf16),
+          failures: [
+            createVerificationFailure({
+              layer: "snapshot",
+              code: "snapshot_delta_not_found",
+              message: `Delta commit ${delta.commitHash} is missing from commits set.`,
+              evidenceRef: delta.commitHash
+            })
+          ]
+        };
+      }
+      if (!causalClosure.has(delta.commitHash)) {
+        return {
+          ok: false,
+          prunedCommitHashes: [],
+          remainingCommitCount: commitsMap.size,
+          heads: [],
+          compactedAnchors: [...(input.priorCompactedAnchors ?? [])].sort(compareUtf16),
+          failures: [
+            createVerificationFailure({
+              layer: "snapshot",
+              code: "snapshot_delta_not_in_causal_closure",
+              message: `Delta commit ${delta.commitHash} is not an ancestor of checkpoint parentHeadHashes.`,
+              evidenceRef: delta.commitHash
+            })
+          ]
+        };
+      }
+    }
+  }
+
+  const prunedSet = new Set<string>();
+  const prunedCommitHashes: string[] = [];
+  for (const commitHash of causalClosure) {
+    const commit = commitsMap.get(commitHash)!;
+    if (
+      commit.seq >= input.fromSeq &&
+      commit.seq <= input.toSeq &&
+      !protectedHeads.has(commit.commitHash)
+    ) {
+      remainingMap.delete(commit.commitHash);
+      prunedSet.add(commit.commitHash);
+      prunedCommitHashes.push(commit.commitHash);
+    }
+  }
+  prunedCommitHashes.sort(compareUtf16);
+
+  const priorAnchors = new Set(input.priorCompactedAnchors ?? []);
+  const nextCompactedAnchors = new Set<string>();
+  for (const commit of remainingMap.values()) {
+    for (const pHash of commit.parentHashes) {
+      if (!remainingMap.has(pHash) && (prunedSet.has(pHash) || priorAnchors.has(pHash))) {
+        nextCompactedAnchors.add(pHash);
+      }
+    }
+  }
+
+  const remainingStatus = verifyDagConsistency({
+    commits: [...remainingMap.values()],
+    topologyMode: input.topologyMode,
+    compactedAncestorHashes: nextCompactedAnchors
+  });
+  if (!remainingStatus.ok) {
+    return {
+      ok: false,
+      prunedCommitHashes: [],
+      remainingCommitCount: commitsMap.size,
+      heads: [],
+      compactedAnchors: [...priorAnchors].sort(compareUtf16),
+      failures: remainingStatus.findings.map((finding) =>
+        createVerificationFailure({
+          layer: "dag",
+          code: finding.code,
+          message: finding.message,
+          evidenceRef: finding.commitHash
+        })
+      )
+    };
+  }
+
+  const compactedAnchors = [...nextCompactedAnchors].sort(compareUtf16);
+  return {
+    ok: true,
+    prunedCommitHashes: Object.freeze(prunedCommitHashes),
+    remainingCommitCount: remainingMap.size,
+    heads: remainingStatus.heads,
+    compactedAnchors: Object.freeze(compactedAnchors),
+    failures: []
   };
 }

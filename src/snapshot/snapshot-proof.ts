@@ -6,7 +6,7 @@ import {
   ledgerLeafHash,
   verifyLedgerConsistencyProof,
   verifyLedgerInclusionProof
-} from "../ledger/transparency-log.js";
+} from "../proof/merkle.js";
 import {
   ENVELOPE_DOMAINS,
   ENVELOPE_VERSION_V1,

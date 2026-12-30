@@ -15,7 +15,7 @@ Not sure where to start? Here are some good entry points:
 3. **Report bugs** -- file a clear issue with reproduction steps
 4. **Review ADRs** -- read the [Architecture Decision Records](./docs/adr/) to understand design context
 
-Look for issues labeled `good first issue` or `help wanted` in [GitHub Issues](https://github.com/Meshrix-Platform/Pactium/issues).
+Look for issues labeled `good first issue` or `help wanted` in [GitHub Issues](https://github.com/Sublica/Pactium/issues).
 
 ## Getting Started
 
@@ -29,7 +29,7 @@ Look for issues labeled `good first issue` or `help wanted` in [GitHub Issues](h
 
 ```bash
 # Clone the repository
-git clone https://github.com/Meshrix-Platform/Pactium.git
+git clone https://github.com/Sublica/Pactium.git
 cd Pactium
 
 # Install dependencies
@@ -47,22 +47,22 @@ npm run verify:release
 ```
 pactium/
   src/
-    canonical/        # Pactium-specific canonical JSON encoding
-    protocol/         # Protocol constants and hashing
-    storage/          # Storage Port (in-memory, JSON, and SQLite)
-    ledger/           # Ledger Transparency Log
-    index-engine/     # Verifiable Index Engine (Prolly Tree)
-    core/             # Pactium Core composition
-    proof/            # Proof Envelopes and Bundles
-    verification/     # Verification failure types
-    repair/           # Repair Planner
-    maintenance/      # Maintenance Task Engine
-    quality/          # Public API pressure profiles
-  bin/                # CLI entry point
+    canonical/        # RFC 8785 JCS and RFC 8949 deterministic CBOR
+    crypto/           # ML-DSA-87 envelopes, quorum verification, receipts
+    dag/              # Hash-DAG blind commitment verification and compaction planning
+    index-engine/     # Canonical Prolly Tree verifiable index engine
+    mpc/              # Shamir GF(256) and epoch blind membership write tokens
+    proof/            # Merkle frontier, signed heads, Proof Envelopes, Proof Bundles
+    protocol/         # Protocol constants, hashing, policy validation, types
+    shared/           # Pure byte/record/LRU utilities
+    snapshot/         # Verifiable snapshot proof verification
+    verification/     # Structured verification failure helpers
+  bin/                # Offline zero-DB proof verifier CLI
+  vectors/v1/         # Frozen cross-language golden test vectors
   tests/              # Test suites and fixtures
   scripts/            # Verification and release scripts
   docs/               # Maintained documentation
-  examples/           # Usage examples
+  examples/           # Zero-I/O runnable examples
 ```
 
 ## Development Workflow
@@ -71,12 +71,12 @@ pactium/
 
 Most changes should fit one of these package areas:
 
-- Canonical Value encoding and Protocol Hash
-- Operation Ledger (Transparency Log)
-- Shared Verifiable Index Engine
-- Operation lifecycle, Workspace Projection, Merkle State, and Checkpoint
-- Proof Envelopes and Proof Bundles
-- CLI and HTTP facades
+- Canonical Value encoding (JCS / CBOR) and Protocol Hash
+- Post-quantum ML-DSA-87 envelopes, quorum verification, and signed heads
+- MPC Shamir GF(256) and epoch blind tokens
+- Hash-DAG blind commitments, causal compaction planning, and snapshot proofs
+- RFC 6962 `createCompactRange` Merkle frontiers and Shared Verifiable Index Engine
+- Proof Envelopes, Proof Bundles, and offline verification CLI
 
 ### 2. Understand the documentation
 
@@ -208,7 +208,7 @@ These belong in the host system that embeds Pactium, not in the protocol substra
 
 ## Reporting Issues
 
-- Use [GitHub Issues](https://github.com/Meshrix-Platform/Pactium/issues) for bug reports and feature requests
+- Use [GitHub Issues](https://github.com/Sublica/Pactium/issues) for bug reports and feature requests
 - For security vulnerabilities, see [SECURITY.md](./SECURITY.md)
 - Include the Node.js version, Pactium version, and a minimal reproduction
 

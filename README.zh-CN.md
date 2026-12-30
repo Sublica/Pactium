@@ -26,8 +26,8 @@ Pactium（`pactium.v1`）是一个零 I/O 的纯 TypeScript 协议基底，基�
 - MPC 与门限原语：Shamir GF(256)（`0x11b`）秘密共享与可验证 Merkle 份额承诺（`splitSecret`、`verifyShareCommitment`、`combineShares`），以及基于 HKDF/HMAC-SHA256 的纪元盲成员写入令牌（`deriveEpochAuthKey`、`deriveEpochBlindToken`、`verifyEpochBlindToken`）；
 - 多父因果 Hash-DAG 承诺（`BlindCommit`、`computeDagMergeStateRoot`、`verifyDagConsistency`，支持分裂视图与 equivocation 检测）；
 - 可验证快照压缩（`SnapshotProof`、`createSnapshotProof`、`verifySnapshotProof`、`commitSnapshot`），在裁剪历史中间增量前校验证据链 `(prevStateRoot, deltaMerkleRoot, nextStateRoot)` 及 RFC 6962 一致性/包含性证明；
-- RFC 6962 仅追加 Operation Ledger、Intent/Outcome/Receipt 生命周期事实、Canonical Prolly Tree 索引、工作空间投影、可移植证明包、确定性修复规划与显式维护任务；
-- 独立子路径 `StoragePort` 适配器（`pactium/storage/memory`、`pactium/storage/do-sqlite`、`pactium/storage/d1`、`pactium/storage/node-sqlite`）及可选的 Node HTTP 适配器（`pactium/http`）；以及
+- RFC 6962 `createCompactRange` Merkle 前沿、包含性/一致性证明、子树证明构建、Canonical Prolly Tree 索引引擎（`createMemoryBlockStore`、`createVerifiableIndexEngine`、`verifyIndexProof`）、证明信封与可移植离线证明包；
+- 仅暴露零 I/O 根入口（`"."` 与 `"./package.json"`），`src/` 内不含数据库驱动、存储端口、HTTP 服务、调度器或任何 `node:*` 导入；以及
 - 位于 `vectors/v1/` 的跨语言黄金测试向量。
 
 Pactium 不是业务数据库、工作流引擎、授权服务、租户边界、公共透明日志服务、分布式共识系统或副作用执行器。
@@ -56,58 +56,53 @@ npm install pactium
 ## 快速开始
 
 ```ts
-import { createPactium, verifyProofBundle } from "pactium";
-import { createNodeSqliteStoragePort } from "pactium/storage/node-sqlite";
+import {
+  createMemoryBlockStore,
+  createVerifiableIndexEngine,
+  protocolHash,
+  verifyIndexProof
+} from "pactium";
 
-const pactium = createPactium({
-  storage: createNodeSqliteStoragePort({ dataDir: "./.pactium" })
+const blocks = createMemoryBlockStore();
+const engine = createVerifiableIndexEngine({ blocks, domain: "ws-member:project-alpha" });
+const index = await engine.createIndex([
+  {
+    key: "evt_alpha_1",
+    valueRef: "000000000000",
+    valueHash: protocolHash("workspace.projection", { eventId: "evt_alpha_1", ordinal: 0 })
+  }
+]);
+
+const proof = await engine.prove(index.root, "evt_alpha_1");
+const ok = verifyIndexProof(proof, {
+  expectedDomain: "ws-member:project-alpha",
+  expectedRootHash: index.rootHash
 });
 
-const envelope = await pactium.recordOperation({
-  operationId: "workspace.file.write",
-  workspaceId: "workspace-a",
-  idempotencyKey: "intent-001",
-  input: { path: "docs/readme.md" },
-  result: { status: "written" }
-});
-
-const local = await pactium.verifyEnvelope(envelope);
-const bundle = await pactium.exportProofBundle(envelope);
-const portable = await verifyProofBundle(bundle);
-
-console.log(local.ok, portable.ok);
+console.log(ok);
 ```
 
 ## 公共 API
 
 | 导出 | 用途 |
 | --- | --- |
-| `pactium` | 零 I/O 纯 TypeScript 核心协议（`workerd`、Node、容器一致运行） |
-| `pactium/storage/memory` | 内存 `StoragePort` |
-| `pactium/storage/do-sqlite` | Cloudflare Durable Objects `SqlStorage` 同步事务适配器 |
-| `pactium/storage/d1` | Cloudflare D1 `batch()` 适配器 |
-| `pactium/storage/node-sqlite` | Node 内置 `node:sqlite`（`DatabaseSync`）适配器 |
-| `pactium/http` | 宿主受控 Node HTTP 适配器 |
+| `pactium` | 零 I/O 纯 TypeScript 协议、密码学、Merkle 前沿、Prolly 索引、Hash-DAG 与证明包库（`workerd`、Node、浏览器、容器一致运行） |
 | `pactium/package.json` | 包元数据 |
-
-HTTP 适配器默认只读。写入路由需要 `enableMutations: true` 以及宿主提供的授权控制。
 
 ## 重要边界
 
 - Workspace Projection 证明逻辑账本成员关系和工作空间内顺序，不提供租户或授权隔离。
 - Proof Bundle 包含可达的证明块和显式扩展块，不会自动包含操作输入或结果值。
-- 状态变更值会被显式持久化，可能包含敏感内容。
-- Repair Planner 只生成任务，不执行修复，也不追加 Repair Fact。
-- 维护仅在宿主调用时运行；Pactium 没有常驻调度器或守护进程。
+- 状态变更值在宿主显式提供并持久化时，可能包含敏感内容。
+- Pactium 不包含任何存储驱动、HTTP 适配器、修复执行器、调度器或守护进程；持久化、传输、授权与恢复均由宿主负责。
 
 ## CLI
 
+`bin/pactium.mjs` 仅提供离线、零数据库的证明验证命令：
+
 ```bash
-pactium catalog --in-memory
-pactium doctor --data-dir ./.pactium
 pactium verify-envelope ./envelope.json
 pactium verify-bundle ./bundle.json
-pactium serve --data-dir ./.pactium --port 8787
 ```
 
 ## 文档
@@ -117,8 +112,8 @@ pactium serve --data-dir ./.pactium --port 8787
 | [产品](./PRODUCT.md) | 持久目标与仓库边界 |
 | [领域语言](./CONTEXT.md) | 规范术语与不变量 |
 | [文档索引](./docs/README.md) | 维护中文档地图 |
-| [API](./docs/API.md) | JavaScript、TypeScript、HTTP 与 CLI 公共表面 |
-| [架构](./docs/architecture/ARCHITECTURE.md) | 模块、数据流、所有权与存储行为 |
+| [API](./docs/API.md) | JavaScript、TypeScript 与离线 CLI 公共表面 |
+| [架构](./docs/architecture/ARCHITECTURE.md) | 零 I/O 模块、数据流与宿主所有权 |
 | [协议](./docs/protocols/PROTOCOLS.md) | 协议事实与证明语义 |
 | [协议画像](./docs/protocols/PROFILE.md) | 固定协议参数与当前能力矩阵 |
 | [v1 黄金测试向量](./vectors/v1/CONTRACT.md) | 跨语言契约与黄金测试向量 |

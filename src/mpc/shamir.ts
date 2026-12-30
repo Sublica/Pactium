@@ -3,7 +3,7 @@ import {
   createLedgerInclusionProof,
   ledgerLeafHash,
   verifyLedgerInclusionProof
-} from "../ledger/transparency-log.js";
+} from "../proof/merkle.js";
 import { PACTIUM_PROTOCOL } from "../protocol/constants.js";
 import { hkdfSha256Bytes, protocolHash } from "../protocol/hashing.js";
 import type { ShamirShare, ShamirSplitResult } from "../protocol/types.js";

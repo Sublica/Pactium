@@ -1,20 +1,63 @@
-import { normalizeCanonicalValue } from "../canonical/jcs.js";
+import { canonicalDecode, canonicalEncode, normalizeCanonicalValue } from "../canonical/jcs.js";
 import {
   PACTIUM_INDEX_ENGINE,
   PACTIUM_INDEX_SPLITTER,
   PACTIUM_PROOF_TYPES,
   PACTIUM_PROTOCOL
 } from "../protocol/constants.js";
-import { protocolHash, protocolHashHex } from "../protocol/hashing.js";
+import { cidForBytes, protocolHash, protocolHashHex } from "../protocol/hashing.js";
 import type {
+  PactiumBlockRecord,
+  PactiumBlockStore,
   PactiumIndexEngine,
   PactiumIndexProofContext,
   PactiumIndexScanOptions,
   PactiumProofOptions,
-  PactiumRecord,
-  PactiumStoragePort
+  PactiumRecord
 } from "../protocol/types.js";
 import { asArray, asRecord, safeText } from "../shared/records.js";
+
+/**
+ * Pure zero-I/O in-memory content-addressed block map for Prolly tree & proof-bundle algorithms.
+ */
+export function createMemoryBlockStore(): PactiumBlockStore {
+  const map = new Map<string, PactiumBlockRecord & { readonly isRaw: boolean }>();
+  return {
+    putBlock(
+      value: unknown,
+      options: { readonly refs?: readonly string[] | undefined } = {}
+    ): { readonly cid: string; readonly byteLength: number } {
+      const isRaw = value instanceof Uint8Array;
+      const bytes = isRaw ? value.slice() : canonicalEncode(value);
+      const cid = cidForBytes(bytes);
+      if (!map.has(cid)) {
+        const refs = [...new Set(asArray<string>(options.refs).map(String).filter(Boolean))].sort();
+        map.set(cid, {
+          cid,
+          bytes,
+          byteLength: bytes.byteLength,
+          refs,
+          isRaw
+        });
+      }
+      return { cid, byteLength: bytes.byteLength };
+    },
+    getBlock(cid: string): PactiumBlockRecord | null {
+      const found = map.get(cid);
+      if (!found) return null;
+      return {
+        cid: found.cid,
+        bytes: found.bytes.slice(),
+        byteLength: found.byteLength,
+        refs: found.refs,
+        value: found.isRaw ? undefined : canonicalDecode(found.bytes)
+      };
+    },
+    hasBlock(cid: string): boolean {
+      return map.has(cid);
+    }
+  };
+}
 
 const MIN_CHUNK_ENTRIES = 32;
 
@@ -332,7 +375,7 @@ function areAdjacentLeaves(left: VerifiedProllyPath, right: VerifiedProllyPath):
  */
 export function verifyIndexProof(
   proof: PactiumRecord,
-  _context: PactiumIndexProofContext = {}
+  context?: PactiumIndexProofContext
 ): boolean {
   if (!proof || proof["protocol"] !== PACTIUM_PROTOCOL || proof["engine"] !== PACTIUM_INDEX_ENGINE) {
     return false;
@@ -341,6 +384,17 @@ export function verifyIndexProof(
   const rootHash = safeText(proof["rootHash"]);
   const proofType = safeText(proof["proofType"]);
   if (!domain || !rootHash) return false;
+
+  if (!context || typeof context !== "object") return false;
+  const expectedDomain = safeText(context.expectedDomain ?? context.domain);
+  const expectedRootHash = safeText(context.expectedRootHash ?? context.rootHash);
+  if (!expectedDomain || !expectedRootHash) return false;
+  if (domain !== expectedDomain) return false;
+  if (rootHash !== expectedRootHash) return false;
+  const expectedRoot = context.expectedRoot ?? context.root;
+  if (typeof expectedRoot === "string" && expectedRoot.length > 0 && safeText(proof["root"]) !== expectedRoot) {
+    return false;
+  }
 
   if (proofType === PACTIUM_PROOF_TYPES.indexMembership) {
     const key = normalizeKey(proof["key"]);
@@ -424,7 +478,9 @@ export function verifyIndexProof(
     if (!Array.isArray(proof["proofs"])) return false;
     const proofs = proof["proofs"];
     return proofs.every(
-      (p) => p?.proofType === PACTIUM_PROOF_TYPES.indexMembership && safeText(p["rootHash"]) === rootHash && safeText(p["domain"]) === domain && verifyIndexProof(p)
+      (p) =>
+        p?.proofType === PACTIUM_PROOF_TYPES.indexMembership &&
+        verifyIndexProof(p, { expectedDomain: domain, expectedRootHash: rootHash })
     );
   }
 
@@ -507,27 +563,24 @@ export function verifyIndexProof(
 }
 
 export function createVerifiableIndexEngine(options: {
-  readonly storage: PactiumStoragePort;
-  readonly domain?: string;
-}): PactiumIndexEngine {
-  const storage = options.storage;
+  readonly blocks?: PactiumBlockStore | undefined;
+  readonly domain?: string | undefined;
+} = {}): PactiumIndexEngine {
+  const blocks = options.blocks ?? createMemoryBlockStore();
   const defaultDomain = options.domain ?? "default";
 
   async function persistNode(node: Omit<ProllyNode, "cid">): Promise<ProllyNode> {
     const refs = node.children ? node.children.map((c) => c.cid) : [];
-    const block = await storage.putBlock(node, {
-      kind: `index-node:${node.domain}`,
-      refs
-    });
-    return { ...node, cid: String(block["cid"]) };
+    const block = await blocks.putBlock(node, { refs });
+    return { ...node, cid: String(block.cid) };
   }
 
   async function readNode(rootCid: string): Promise<PactiumRecord> {
-    const block = await storage.getBlock(rootCid);
-    if (!block || !block["value"]) {
+    const block = await blocks.getBlock(rootCid);
+    if (!block || !block.value) {
       throw new Error(`Prolly index node not found: ${rootCid}`);
     }
-    return { ...asRecord(block["value"]), cid: rootCid };
+    return { ...asRecord(block.value), cid: rootCid };
   }
 
   async function buildTree(
@@ -541,7 +594,6 @@ export function createVerifiableIndexEngine(options: {
     keyRange: { min: string; max: string } | null;
     chunkBoundaries: Array<{ startKey: string; endKey: string; count: number; rootHash: string; cid: string }>;
   }> {
-    await storage.initialize();
     if (entries.length === 0) {
       const nodeHash = computeLeafNodeHash(domain, []);
       const emptyNode = await persistNode({
@@ -1140,7 +1192,6 @@ export function createVerifiableIndexEngine(options: {
   }
 
   async function mutate(rootCid: string, mutations: PactiumRecord[] = [], opts: PactiumRecord = {}) {
-    await storage.initialize();
     const dedup = new Map<string, NormalizedMutation>();
     for (const m of mutations) {
       const key = normalizeKey(m["key"]);
@@ -1513,8 +1564,6 @@ export function createVerifiableIndexEngine(options: {
   async function readSnapshot(rootCid: string): Promise<PactiumRecord> {
     const node = await readNodeTyped(rootCid);
     const domain = safeText(node.domain, defaultDomain);
-    const cached = await storage.getProtocolObject(`index-snapshot:${domain}`, rootCid, null);
-    if (cached) return asRecord(cached);
     const chunkBoundaries = await collectLeafBoundaries(node);
     return {
       ...snapshotSummaryFromRoot(node, domain),

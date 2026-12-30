@@ -1,8 +1,8 @@
 import { verifyIndexProof } from "../index-engine/snapshot-merkle-index.js";
-import { verifyLedgerConsistencyProof, verifyLedgerInclusionProof } from "../ledger/transparency-log.js";
-import { PACTIUM_PROTOCOL, PACTIUM_PROOF_TYPES } from "../protocol/constants.js";
+import { PACTIUM_PROOF_TYPES, PACTIUM_PROTOCOL } from "../protocol/constants.js";
 import type { LedgerConsistencyProof, LedgerInclusionProof, PactiumRecord } from "../protocol/types.js";
 import { asRecord } from "../shared/records.js";
+import { verifyLedgerConsistencyProof, verifyLedgerInclusionProof } from "./merkle.js";
 
 export type ProofVerifierFn = (proof: PactiumRecord, context?: PactiumRecord) => boolean;
 

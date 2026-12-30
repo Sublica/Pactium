@@ -1,8 +1,6 @@
 export const PACTIUM_PROTOCOL = "pactium.v1" as const;
 export const PACTIUM_SCHEMA_VERSION = "pactium.v1.schema.latest" as const;
 export const PACTIUM_PACKAGE_VERSION = "1.0.0" as const;
-export const PACTIUM_HTTP_PROTOCOL = "pactium.v1.http" as const;
-export const PACTIUM_HTTP_MAX_BODY_BYTES = 1_048_576 as const;
 
 export const PACTIUM_CRYPTO_SUITE = "pq-mldsa87-v1" as const;
 export const PACTIUM_SIGNATURE_ALGORITHM = "ml-dsa-87" as const;

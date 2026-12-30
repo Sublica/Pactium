@@ -13,7 +13,7 @@ node examples/workspace-projection.mjs
 node examples/gate-evidence-mapping.mjs
 ```
 
-Examples create a `.pactium` data directory in the working directory. Remove it between runs for a fresh state: `rm -rf .pactium`.
+All examples run in memory with zero database files or filesystem side effects.
 
 ## Learning Path
 
@@ -26,9 +26,8 @@ If you're new to Pactium, follow these examples in order:
 The simplest end-to-end example. Records and verifies a workspace-scoped operation through the host-neutral Pactium core. It also shows how a caller can explicitly attach a portable copy as a Proof Extension.
 
 **Concepts introduced:**
-- `createPactium()` instance creation
-- `recordOperation()` high-level API
-- `verifyEnvelope()` verification
+- `createMemoryBlockStore()` zero-I/O block storage
+- `finalizeEnvelope()` & `verifyProofEnvelope()` verification
 - Explicit host-owned copy material through `extensions`
 - Proof Envelope structure
 

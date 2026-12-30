@@ -122,22 +122,14 @@ The Protocol Profile is the implementation baseline for the proof-first rewrite.
 | Garbage collection | SQLite-only, dry-run by default, fail-closed mark/sweep of unreachable derived index nodes; immutable facts, proof material, extensions, envelopes, and state values are retained |
 | Distributed deployments | Require an external consistency layer; Storage Port does not provide consensus |
 
-## HTTP Adapter
+## Non-Bundled Host Surfaces
 
-| Parameter | Value |
+| Concern | Owner |
 | --- | --- |
-| Export path | `pactium/http` |
-| Role | Host-controlled JSON transport for the proof-first public API |
-| Scope | Operation lifecycle, proof envelope and bundle verification, proof bundle export, workspace projection, cursor paging, append conditions, trusted-head advancement, repair planning, maintenance tasks, extension materialization, and envelope storage |
-| Security boundary | Authentication, authorization, transport security, and host policy remain host-owned |
-
-## Maintenance And Repair
-
-| Parameter | Value |
-| --- | --- |
-| Scheduler | No resident daemon |
-| Task model | Deterministic Maintenance Task Engine |
-| Storage task | `storage-gc` previews or executes conservative index-node collection; page reclamation is opt-in |
+| Package exports | `.` and `./package.json` only (zero-I/O) |
+| Storage drivers (`memory`, `do-sqlite`, `d1`, `node-sqlite`) | Owned by the embedding host |
+| HTTP servers, authentication, authorization, TLS | Owned by the embedding host |
+| Scheduling, background maintenance, repair execution | Owned by the embedding host |
 | Repair execution | Host executes plans |
 | Derived index repair | Repair Planner returns deterministic tasks; current package does not execute repair tasks or append Repair Facts |
 | Original fact/content repair | Not invented; recovered only from authority, backup, or host evidence |

@@ -1,55 +1,34 @@
-/**
- * Example: Workspace Projection and Membership Proof
- *
- * Demonstrates recording multiple operations across workspaces,
- * querying workspace projections, and proving workspace membership.
- */
-import { createPactium } from "../dist/index.js";
+import {
+  createVerifiableIndexEngine,
+  protocolHash,
+  verifyIndexProof
+} from "../dist/index.js";
 
-const pactium = createPactium({ dataDir: "./.pactium" });
+const engine = createVerifiableIndexEngine({ domain: "ws-member:project-alpha" });
+const index = await engine.createIndex([
+  {
+    key: "evt_alpha_1",
+    valueRef: "000000000000",
+    valueHash: protocolHash("workspace.projection", { eventId: "evt_alpha_1", ordinal: 0 })
+  }
+]);
 
-// Record operations in different workspaces
-const envelopeA = await pactium.recordOperation({
-  operationId: "workspace.file.write",
-  workspaceId: "project-alpha",
-  idempotencyKey: "alpha-write-1",
-  outcomeIdempotencyKey: "alpha-outcome-1",
-  input: { path: "src/main.js" },
-  stateMutations: [
-    { key: "src/main.js", value: { content: "console.log('alpha')" } }
-  ]
-});
+const membershipProof = await engine.prove(index.root, "evt_alpha_1");
+const nonMembershipProof = await engine.prove(index.root, "evt_beta_1");
 
-const envelopeB = await pactium.recordOperation({
-  operationId: "workspace.file.write",
-  workspaceId: "project-beta",
-  idempotencyKey: "beta-write-1",
-  outcomeIdempotencyKey: "beta-outcome-1",
-  input: { path: "src/index.js" },
-  stateMutations: [
-    { key: "src/index.js", value: { content: "console.log('beta')" } }
-  ]
-});
-
-// Query workspace projection for project-alpha
-const projection = await pactium.getWorkspaceProjection("project-alpha");
-console.log("Workspace 'project-alpha' projection:");
-console.log(JSON.stringify(projection, null, 2));
-
-// Prove that envelopeA's fact belongs to project-alpha
-const membershipProof = await pactium.proveWorkspaceMembership({
-  workspaceId: "project-alpha",
-  ledgerEventId: envelopeA.factRef.ledgerEventId
-});
-
-console.log("\nMembership proof for envelopeA in project-alpha:");
-console.log("  Member:", membershipProof.member);
-
-// Prove that envelopeB's fact does NOT belong to project-alpha
-const nonMembershipProof = await pactium.proveWorkspaceMembership({
-  workspaceId: "project-alpha",
-  ledgerEventId: envelopeB.factRef.ledgerEventId
-});
-
-console.log("\nMembership proof for envelopeB in project-alpha:");
-console.log("  Member:", nonMembershipProof.member);
+console.log(
+  JSON.stringify(
+    {
+      root: index.root,
+      rootHash: index.rootHash,
+      alphaMember:
+        verifyIndexProof(membershipProof, { expectedDomain: "ws-member:project-alpha", expectedRootHash: index.rootHash }) &&
+        membershipProof.proofType.includes("membership"),
+      betaNonMember:
+        verifyIndexProof(nonMembershipProof, { expectedDomain: "ws-member:project-alpha", expectedRootHash: index.rootHash }) &&
+        nonMembershipProof.proofType.includes("non-membership")
+    },
+    null,
+    2
+  )
+);

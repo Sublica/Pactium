@@ -44,28 +44,28 @@ Pactium declares zero runtime dependencies. Core proof functionality uses Node.j
 
 ### Where does Pactium store data?
 
-By default, Pactium stores data in the directory you specify via `dataDir` option (e.g., `./.pactium`) with `storageBackend: "auto"`. Auto mode chooses SQLite for new data directories when a supported provider is available (`node:sqlite` or optional npm `better-sqlite3`), otherwise JSON. Use `inMemory: true` for tests and `storageBackend: "json"` for local/debug profiles that explicitly want file-per-object storage. Storage is managed through the Storage Port abstraction.
+Pactium does not store data on disk or open database connections. It is a pure zero-I/O library; embedding hosts persist blocks and metadata in their own storage backend (such as Durable Object `SqlStorage`, D1, `node:sqlite`, or memory) and pass data into Pactium's pure verification and proof-generation functions.
 
 ---
 
 ## Usage
 
-### How do I record an operation?
+### How do I create and verify a Prolly index proof?
 
 ```js
-import { createPactium } from "pactium";
+import {
+  createMemoryBlockStore,
+  createVerifiableIndexEngine,
+  verifyIndexProof
+} from "pactium";
 
-const pactium = createPactium({ dataDir: "./.pactium" });
-
-const envelope = await pactium.recordOperation({
-  operationId: "my.operation",
-  workspaceId: "my-workspace",
-  idempotencyKey: "unique-intent-key",
-  outcomeIdempotencyKey: "unique-outcome-key",
-  input: { /* your operation input */ },
-  stateMutations: [
-    { key: "state-key", value: { /* your state */ } }
-  ]
+const blocks = createMemoryBlockStore();
+const engine = createVerifiableIndexEngine({ blocks, domain: "my-domain" });
+const index = await engine.createIndex([{ key: "k1", valueRef: "ref:1" }]);
+const proof = await engine.prove(index.root, "k1");
+const ok = verifyIndexProof(proof, {
+  expectedDomain: "my-domain",
+  expectedRootHash: index.rootHash
 });
 ```
 
@@ -164,9 +164,9 @@ You can feed failures to the Repair Planner to generate deterministic repair tas
 
 ## Troubleshooting
 
-### "Storage not initialized" error
+### "Missing block" or proof verification failure
 
-Call `createPactium()` or `createStoragePort()` with a valid `dataDir`. The data directory is created automatically on first use.
+Ensure the caller supplies the complete `PactiumBlockReader` / `blocks` store for Prolly/bundle proofs and passes mandatory trusted `expectedDomain` + `expectedRootHash` context into `verifyIndexProof`, `verifyProofEnvelope` (`indexContext`), or `verifyProofBundle` (`indexContext`).
 
 ### Verification returns unexpected failures
 

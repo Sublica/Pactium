@@ -24,8 +24,8 @@ Pactium (`pactium.v1`) is a pure TypeScript, zero-I/O protocol substrate that ru
 - MPC & threshold proof primitives: Shamir GF(256) (`0x11b`) secret sharing with verifiable Merkle share commitments (`splitSecret`, `verifyShareCommitment`, `combineShares`) and HKDF/HMAC-SHA256 epoch-derived blind membership write tokens (`deriveEpochAuthKey`, `deriveEpochBlindToken`, `verifyEpochBlindToken`);
 - multi-parent causal Hash-DAG commitments (`BlindCommit`, `computeDagMergeStateRoot`, `verifyDagConsistency` with split-view and equivocation detection);
 - verifiable snapshot compaction (`SnapshotProof`, `createSnapshotProof`, `verifySnapshotProof`, `commitSnapshot`) validating `(prevStateRoot, deltaMerkleRoot, nextStateRoot)` and RFC 6962 consistency/inclusion proofs prior to pruning intermediate deltas;
-- RFC 6962 append-only Operation Ledger, Intent/Outcome/Receipt lifecycle facts, canonical Prolly Tree indexes, workspace projections, portable Proof Bundles, deterministic repair planning, and explicit maintenance tasks;
-- thin subpath `StoragePort` adapters (`pactium/storage/memory`, `pactium/storage/do-sqlite`, `pactium/storage/d1`, `pactium/storage/node-sqlite`) plus an optional Node HTTP adapter (`pactium/http`); and
+- RFC 6962 `createCompactRange` Merkle frontier, inclusion/consistency proofs, subtree proof builders, canonical Prolly Tree index engine (`createMemoryBlockStore`, `createVerifiableIndexEngine`, `verifyIndexProof`), Proof Envelopes, and portable offline Proof Bundles;
+- zero-I/O root export only (`"."` and `"./package.json"`), with no database drivers, storage ports, HTTP server, scheduler, or `node:*` imports inside `src/`; and
 - cross-language golden test vectors under `vectors/v1/`.
 
 Pactium is not a business database, workflow engine, authorization service, tenant boundary, public transparency service, distributed consensus system, or side-effect executor.
@@ -54,58 +54,53 @@ Requirements: Cloudflare Workers (`workerd`) or Node.js `>=22.19.0 <23 || >=24.3
 ## Quick start
 
 ```ts
-import { createPactium, verifyProofBundle } from "pactium";
-import { createNodeSqliteStoragePort } from "pactium/storage/node-sqlite";
+import {
+  createMemoryBlockStore,
+  createVerifiableIndexEngine,
+  protocolHash,
+  verifyIndexProof
+} from "pactium";
 
-const pactium = createPactium({
-  storage: createNodeSqliteStoragePort({ dataDir: "./.pactium" })
+const blocks = createMemoryBlockStore();
+const engine = createVerifiableIndexEngine({ blocks, domain: "ws-member:project-alpha" });
+const index = await engine.createIndex([
+  {
+    key: "evt_alpha_1",
+    valueRef: "000000000000",
+    valueHash: protocolHash("workspace.projection", { eventId: "evt_alpha_1", ordinal: 0 })
+  }
+]);
+
+const proof = await engine.prove(index.root, "evt_alpha_1");
+const ok = verifyIndexProof(proof, {
+  expectedDomain: "ws-member:project-alpha",
+  expectedRootHash: index.rootHash
 });
 
-const envelope = await pactium.recordOperation({
-  operationId: "workspace.file.write",
-  workspaceId: "workspace-a",
-  idempotencyKey: "intent-001",
-  input: { path: "docs/readme.md" },
-  result: { status: "written" }
-});
-
-const local = await pactium.verifyEnvelope(envelope);
-const bundle = await pactium.exportProofBundle(envelope);
-const portable = await verifyProofBundle(bundle);
-
-console.log(local.ok, portable.ok);
+console.log(ok);
 ```
 
 ## Public API
 
 | Export | Purpose |
 | --- | --- |
-| `pactium` | Zero-I/O pure TypeScript protocol core (`workerd`, Node, containers) |
-| `pactium/storage/memory` | In-memory `StoragePort` |
-| `pactium/storage/do-sqlite` | Cloudflare Durable Objects `SqlStorage` synchronous transactional adapter |
-| `pactium/storage/d1` | Cloudflare D1 `batch()` adapter |
-| `pactium/storage/node-sqlite` | Node built-in `node:sqlite` (`DatabaseSync`) adapter |
-| `pactium/http` | Host-controlled Node HTTP adapter |
+| `pactium` | Zero-I/O pure TypeScript protocol, crypto, Merkle frontier, Prolly index, Hash-DAG, and proof-bundle library (`workerd`, Node, browsers, containers) |
 | `pactium/package.json` | Package metadata |
-
-The HTTP adapter starts read-only. Mutation routes require `enableMutations: true` and host-provided `authorize` controls.
 
 ## Important boundaries
 
 - Workspace Projection proves logical ledger membership and workspace-local order. It does not provide tenant or authorization isolation.
 - Proof Bundles include reachable proof and explicit extension blocks. They do not automatically include operation input or result values.
-- State mutation values are deliberately persisted and may contain sensitive content.
-- Repair Planner produces tasks; it does not execute repairs or append Repair Facts.
-- Maintenance runs only when invoked. Pactium has no resident scheduler or daemon.
+- State mutation values are deliberately persisted by the host when supplied and may contain sensitive content.
+- Pactium ships zero storage drivers, zero HTTP adapters, zero repair executors, and zero schedulers or daemons. Hosts own persistence, transport, authorization, and recovery.
 
 ## CLI
 
+`bin/pactium.mjs` provides offline, zero-database proof verification only:
+
 ```bash
-pactium catalog --in-memory
-pactium doctor --data-dir ./.pactium
 pactium verify-envelope ./envelope.json
 pactium verify-bundle ./bundle.json
-pactium serve --data-dir ./.pactium --port 8787
 ```
 
 ## Documentation
@@ -115,8 +110,8 @@ pactium serve --data-dir ./.pactium --port 8787
 | [Product](./PRODUCT.md) | Durable goal and repository boundary |
 | [Domain language](./CONTEXT.md) | Canonical terms and invariants |
 | [Documentation index](./docs/README.md) | Maintained documentation map |
-| [API](./docs/API.md) | Public JavaScript, TypeScript, HTTP, and CLI surfaces |
-| [Architecture](./docs/architecture/ARCHITECTURE.md) | Modules, data flow, ownership, and storage behavior |
+| [API](./docs/API.md) | Public JavaScript, TypeScript, and offline CLI surfaces |
+| [Architecture](./docs/architecture/ARCHITECTURE.md) | Zero-I/O modules, data flow, and host ownership |
 | [Protocols](./docs/protocols/PROTOCOLS.md) | Protocol facts and proof semantics |
 | [Profile](./docs/protocols/PROFILE.md) | Fixed protocol parameters and current capability matrix |
 | [v1 Golden Vectors](./vectors/v1/CONTRACT.md) | Cross-language wire contract and test vectors |

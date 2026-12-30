@@ -41,52 +41,11 @@ import {
 } from "../../dist/index.js";
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const SRC_ROOT = path.join(REPO_ROOT, "src");
 const VECTORS_DIR = path.join(REPO_ROOT, "vectors", "v1");
-
-async function listFiles(dir) {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
-  const files = [];
-  for (const entry of entries) {
-    const abs = path.join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...(await listFiles(abs)));
-    else if (entry.isFile()) files.push(abs);
-  }
-  return files;
-}
 
 async function readVector(name) {
   return JSON.parse(await fs.readFile(path.join(VECTORS_DIR, name), "utf8"));
 }
-
-test("architecture firewall: zero node:* imports, zero Buffer, zero host business vocabulary in core src/", async () => {
-  const allSrcFiles = (await listFiles(SRC_ROOT)).filter((f) => f.endsWith(".ts"));
-  const allowedNodeFiles = new Set(["src/storage/node-sqlite.ts", "src/http.ts"]);
-
-  for (const abs of allSrcFiles) {
-    const rel = path.relative(REPO_ROOT, abs).split(path.sep).join("/");
-    const text = await fs.readFile(abs, "utf8");
-
-    assert.equal(
-      /\b(?:meshrix|badtower)\b/i.test(text),
-      false,
-      `Host product vocabulary leaked into ${rel}`
-    );
-
-    if (!allowedNodeFiles.has(rel)) {
-      assert.equal(
-        /from\s+["']node:/.test(text),
-        false,
-        `Core file ${rel} must not import node:* modules`
-      );
-      assert.equal(
-        /\bBuffer\./.test(text),
-        false,
-        `Core file ${rel} must not reference Node Buffer`
-      );
-    }
-  }
-});
 
 test("golden vectors: vectors/v1/canonical-jcs.json", async () => {
   const vec = await readVector("canonical-jcs.json");

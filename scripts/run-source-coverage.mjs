@@ -8,7 +8,6 @@ const REPO_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const SOURCE_ROOT = path.join(REPO_ROOT, "dist");
 const TEST_ROOT = path.join(REPO_ROOT, "tests", "pactium");
 const EXCLUDED_SOURCE_PATHS = new Set([
-  "dist/http.js",
   "dist/canonical/safe-value.js"
 ]);
 const THRESHOLDS = Object.freeze({ lines: 95, branches: 85, functions: 95 });

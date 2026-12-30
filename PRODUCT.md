@@ -12,16 +12,18 @@ Meshrix is an independent downstream framework that consumes Pactium through the
 
 Pactium owns:
 
-- canonical value encoding, protocol hashing, content identifiers, and fixed protocol parameters;
-- the append-only Operation Ledger and its inclusion and consistency proofs;
-- verifiable indexes, workspace projections, operation lifecycle facts, state commitments, and checkpoints;
-- Proof Envelopes, Proof Extensions, Proof Bundles, verification, and trust-policy primitives;
-- host-selected local JSON and SQLite storage adapters behind the Storage Port;
-- deterministic recovery and repair planning, explicit maintenance calls, and a host-controlled HTTP adapter; and
-- package-owned tests, protocol vectors, quality gates, and release validation.
+- canonical value encoding (RFC 8785 JCS and RFC 8949 deterministic CBOR), protocol hashing, content identifiers, and fixed protocol parameters;
+- post-quantum `ML-DSA-87` signed envelopes, quorum policies, signed ledger heads, and receipt verification primitives;
+- MPC & threshold proof primitives (Shamir GF(256) secret sharing with Merkle commitments and epoch blind membership write tokens);
+- pure zero-I/O Hash-DAG blind commitment verification, `planDagCausalCompaction`, and verifiable snapshot proofs;
+- RFC 6962 `createCompactRange` Merkle frontier algorithms, inclusion/consistency proofs, and subtree proof builders;
+- the canonical Prolly Tree verifiable index engine (`createMemoryBlockStore`, `createVerifiableIndexEngine`, `verifyIndexProof`);
+- Proof Envelopes, Proof Extensions, Proof Bundles, offline verification CLI (`bin/pactium.mjs`), and structured verification failures; and
+- package-owned tests, `vectors/v1` golden vectors, quality gates, and release validation.
 
 Pactium does not own:
 
+- persistent storage drivers, SQLite/D1/Durable Object adapters, HTTP servers, schedulers, repair executors, or host runtime state;
 - Meshrix or another host framework's product semantics, policy decisions, permissions, approvals, dispatch, side effects, or user interface;
 - authentication, tenant isolation, transport security, public-service exposure, distributed consensus, or hosted operation;
 - a business database, object store, queue, workflow engine, audit policy, or automatic repair executor; or

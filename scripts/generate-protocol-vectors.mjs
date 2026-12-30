@@ -3,58 +3,46 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cborDecode, cborEncode } from "../dist/canonical/cbor.js";
-import { canonicalString, parseStrictCanonicalJson } from "../dist/canonical/jcs.js";
-import { createBlindCommitmentPolicy } from "../dist/core/policy.js";
-import {
-  createSignedReceipt,
-  encodeEnvelopeSigningInput,
-  signEnvelope,
-  verifyQuorumEnvelope,
-  verifySignedReceipt
-} from "../dist/crypto/envelope.js";
-import {
-  encodeMlDsa87PublicKeyToSpki,
-  generateMlDsa87KeyPair
-} from "../dist/crypto/mldsa87.js";
-import {
-  computeDagMergeStateRoot,
-  createBlindCommit,
-  validateBlindCommitAgainstPolicy,
-  verifyDagConsistency
-} from "../dist/dag/hash-dag.js";
-import {
-  computeMerkleTreeRoot,
-  emptyTreeHash,
-  ledgerLeafHash
-} from "../dist/ledger/transparency-log.js";
-import {
-  deriveEpochAuthKey,
-  deriveEpochBlindToken,
-  verifyEpochBlindToken
-} from "../dist/mpc/blind-token.js";
-import {
-  combineShares,
-  splitSecret,
-  verifyShareCommitment
-} from "../dist/mpc/shamir.js";
 import {
   ENVELOPE_DOMAINS,
   PACTIUM_CRYPTO_SUITE,
   PACTIUM_PROTOCOL,
-  PACTIUM_SIGNATURE_ALGORITHM
-} from "../dist/protocol/constants.js";
-import { cidForBytes, hashBytes, protocolHash } from "../dist/protocol/hashing.js";
-import {
+  PACTIUM_SIGNATURE_ALGORITHM,
   bytesToHex,
-  encodeStandardBase64,
-  hexToBytes,
-  utf8Encode
-} from "../dist/shared/bytes.js";
-import {
+  canonicalString,
+  cborDecode,
+  cborEncode,
+  cidForBytes,
+  combineShares,
+  computeDagMergeStateRoot,
+  computeMerkleTreeRoot,
+  createBlindCommit,
+  createBlindCommitmentPolicy,
+  createSignedReceipt,
   createSnapshotProof,
+  deriveEpochAuthKey,
+  deriveEpochBlindToken,
+  emptyTreeHash,
+  encodeEnvelopeSigningInput,
+  encodeMlDsa87PublicKeyToSpki,
+  encodeStandardBase64,
+  generateMlDsa87KeyPair,
+  hashBytes,
+  hexToBytes,
+  ledgerLeafHash,
+  parseStrictCanonicalJson,
+  protocolHash,
+  signEnvelope,
+  splitSecret,
+  utf8Encode,
+  validateBlindCommitAgainstPolicy,
+  verifyDagConsistency,
+  verifyEpochBlindToken,
+  verifyQuorumEnvelope,
+  verifyShareCommitment,
+  verifySignedReceipt,
   verifySnapshotProof
-} from "../dist/snapshot/snapshot-proof.js";
+} from "../dist/index.js";
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const VECTORS_DIR = path.join(REPO_ROOT, "vectors", "v1");

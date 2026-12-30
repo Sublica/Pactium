@@ -2,7 +2,6 @@ import type {
   ENVELOPE_VERSION_V1,
   PACTIUM_CRYPTO_SUITE,
   PACTIUM_PROTOCOL,
-  PACTIUM_SCHEMA_VERSION,
   PACTIUM_SIGNATURE_ALGORITHM
 } from "./constants.js";
 
@@ -26,7 +25,7 @@ export type PactiumCborValue =
 export type PactiumRecord = Record<string, unknown>;
 
 /* -------------------------------------------------------------------------- */
-/* Parameterized ProofPolicyConfig Engine (100% Host-Neutral)                 */
+/* Parameterized ProofPolicyConfig Engine (100% Host-Neutral, Zero-I/O)       */
 /* -------------------------------------------------------------------------- */
 
 export type PayloadMode = "blind_commitment" | "structured_fact";
@@ -270,6 +269,15 @@ export interface DagConsistencyResult {
   readonly findings: readonly DagEquivocationFinding[];
 }
 
+export interface DagCompactionPlanResult {
+  readonly ok: boolean;
+  readonly prunedCommitHashes: readonly string[];
+  readonly remainingCommitCount: number;
+  readonly heads: readonly string[];
+  readonly compactedAnchors: readonly string[];
+  readonly failures: readonly PactiumVerificationFailure[];
+}
+
 /* -------------------------------------------------------------------------- */
 /* Verifiable Snapshot Compaction                                             */
 /* -------------------------------------------------------------------------- */
@@ -321,8 +329,14 @@ export interface SnapshotVerificationResult {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Transparency Log, Index Engine, Proof Envelopes & StoragePort              */
+/* Merkle Frontier, Prolly Index Engine & Proof Envelopes (Zero-I/O)          */
 /* -------------------------------------------------------------------------- */
+
+export interface MerkleSubtreeNode {
+  readonly level: number;
+  readonly index: number;
+  readonly hash: string;
+}
 
 export interface LedgerInclusionProof {
   readonly protocol: typeof PACTIUM_PROTOCOL;
@@ -418,78 +432,26 @@ export interface PactiumProofBundle {
   bundleHash: string;
 }
 
-export interface PactiumStoragePort {
-  protocol: string;
-  schema: string;
-  dataDir: string;
-  inMemory: boolean;
-  storageBackend: string;
-  selectedStorageBackend?: string;
-  atomicTransactions?: boolean;
-  initialize(): Promise<void>;
-  close(): Promise<void>;
-  putBlock(value: unknown, options?: PactiumRecord): Promise<PactiumRecord>;
-  getBlock(cid: string): Promise<(PactiumRecord & { bytes?: Uint8Array }) | null>;
-  hasBlock(cid: string): Promise<boolean>;
-  walk(rootCid: string): Promise<PactiumRecord>;
-  putProtocolObject(scope: string, key: string, value: unknown): Promise<PactiumCanonicalValue>;
-  getProtocolObject(scope: string, key: string, fallback?: unknown): Promise<unknown>;
-  deleteProtocolObject?(scope: string, key: string): Promise<void>;
-  listProtocolObjectKeys?(scope: string): Promise<string[]>;
-  scanBlocks?(options?: {
-    afterCid?: string;
-    limit?: number;
-    kinds?: string[];
-  }): Promise<{ supported: boolean; items: PactiumRecord[]; nextCursor: string; done: boolean }>;
-  collectGarbage?(options?: {
-    roots?: string[];
-    retain?: string[];
-    sweepKinds?: string[];
-    allowUnrestrictedSweep?: boolean;
-    createdBefore?: string;
-    dryRun?: boolean;
-  }): Promise<PactiumRecord>;
-  reclaimDatabasePages?(options?: { pages?: number }): Promise<PactiumRecord>;
-  clearCache?(): void;
-  withWriteLock?<T>(
-    task: (scopedStorage?: PactiumStoragePort) => T | Promise<T>,
-    options?: { name?: string; timeoutMs?: number; retryMs?: number; staleMs?: number }
-  ): Promise<T>;
-  pruneBlocks?(predicate?: (record: PactiumRecord) => boolean): number;
-  pruneProtocolObjects?(
-    predicate?: (record: PactiumRecord & { scope: string; key: string; value: unknown }) => boolean
-  ): number;
+export interface PactiumBlockRecord {
+  readonly cid: string;
+  readonly bytes: Uint8Array;
+  readonly byteLength: number;
+  readonly value?: unknown;
+  readonly refs?: readonly string[] | undefined;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Thin Edge Runtime Interfaces (Cloudflare Durable Objects SQLite & D1)      */
-/* -------------------------------------------------------------------------- */
-
-export interface DurableObjectSqlCursor<T = Record<string, unknown>> extends Iterable<T> {
-  toArray(): T[];
-  one?(): T;
+export interface PactiumBlockReader {
+  getBlock(cid: string): PactiumBlockRecord | null | Promise<PactiumBlockRecord | null>;
 }
 
-export interface DurableObjectSqlStorageLike {
-  exec<T = Record<string, unknown>>(query: string, ...bindings: unknown[]): DurableObjectSqlCursor<T>;
-}
-
-export interface DurableObjectStorageLike {
-  sql: DurableObjectSqlStorageLike;
-  transactionSync?<T>(closure: () => T): T;
-}
-
-export interface D1PreparedStatementLike {
-  bind(...values: unknown[]): D1PreparedStatementLike;
-  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
-  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
-  run(): Promise<{ success?: boolean; meta?: Record<string, unknown> }>;
-}
-
-export interface D1DatabaseLike {
-  prepare(query: string): D1PreparedStatementLike;
-  batch<T = unknown>(statements: readonly D1PreparedStatementLike[]): Promise<readonly T[]>;
-  exec?(query: string): Promise<unknown>;
+export interface PactiumBlockStore extends PactiumBlockReader {
+  putBlock(
+    value: unknown,
+    options?: { readonly refs?: readonly string[] | undefined }
+  ):
+    | { readonly cid: string; readonly byteLength: number }
+    | Promise<{ readonly cid: string; readonly byteLength: number }>;
+  hasBlock?(cid: string): boolean | Promise<boolean>;
 }
 
 export interface PactiumProofOptions {
@@ -507,7 +469,13 @@ export interface PactiumIndexScanOptions extends PactiumRecord {
 }
 
 export interface PactiumIndexProofContext extends PactiumRecord {
-  proofMaterial?: PactiumRecord;
+  readonly domain?: string | undefined;
+  readonly expectedDomain?: string | undefined;
+  readonly root?: string | undefined;
+  readonly expectedRoot?: string | undefined;
+  readonly rootHash?: string | undefined;
+  readonly expectedRootHash?: string | undefined;
+  readonly proofMaterial?: PactiumRecord | undefined;
 }
 
 export interface PactiumIndexEngine {
@@ -529,100 +497,4 @@ export interface PactiumIndexEngine {
   readSnapshot(root: string): Promise<PactiumRecord>;
   readIndexRoot(root: string): Promise<PactiumRecord>;
   readNode(root: string): Promise<PactiumRecord>;
-}
-
-export interface PactiumCoreOptions {
-  storage?: PactiumStoragePort | null;
-  policy?: ProofPolicyConfig | undefined;
-  dataDir?: string;
-  inMemory?: boolean;
-}
-
-export interface PactiumTransactionContext {
-  readonly appendBlindCommit: PactiumCore["appendBlindCommit"];
-  readonly commitSnapshot: PactiumCore["commitSnapshot"];
-  readonly beginOperationIntent: PactiumCore["beginOperationIntent"];
-  readonly appendOperationOutcome: PactiumCore["appendOperationOutcome"];
-  readonly recordOperationReceipt: PactiumCore["recordOperationReceipt"];
-  readonly recordOperation: PactiumCore["recordOperation"];
-  readonly recordOperations: PactiumCore["recordOperations"];
-  readonly withMutationTransaction: PactiumCore["withMutationTransaction"];
-}
-
-export interface PactiumCore {
-  readonly protocol: typeof PACTIUM_PROTOCOL;
-  readonly schema: typeof PACTIUM_SCHEMA_VERSION;
-  readonly dataDir: string;
-  readonly policy: ProofPolicyConfig;
-  // Blind-commitment + Hash-DAG + Snapshot operations
-  appendBlindCommit(input: {
-    commit: BlindCommit;
-    epochAuthKey?: Uint8Array;
-  }): Promise<{
-    ok: boolean;
-    commit: BlindCommit;
-    ledgerHead?: PactiumLedgerHead;
-    inclusionProof?: LedgerInclusionProof;
-    heads: readonly string[];
-    failures: readonly PactiumVerificationFailure[];
-  }>;
-  getDagCommit(ledgerId: string, commitHash: string): Promise<BlindCommit | null>;
-  getDagHeads(ledgerId: string): Promise<readonly string[]>;
-  listDagCommits(ledgerId: string): Promise<readonly BlindCommit[]>;
-  verifyDagConsistency(input: {
-    ledgerId: string;
-    trustedHeadHashes?: readonly string[];
-    expectedEpochRoots?: Readonly<Record<string, string>>;
-  }): Promise<DagConsistencyResult>;
-  commitSnapshot(input: {
-    proof: SnapshotProof;
-    deltas?: readonly SnapshotDeltaEntry[];
-    expectedPrevStateRoot?: string;
-    now?: string;
-  }): Promise<{
-    ok: boolean;
-    prunedCommitHashes: readonly string[];
-    failures: readonly PactiumVerificationFailure[];
-  }>;
-  getLatestSnapshot(ledgerId: string): Promise<SnapshotProof | null>;
-  // Structured-fact operation lifecycle
-  beginOperationIntent(input?: PactiumRecord): Promise<PactiumProofEnvelope>;
-  appendOperationOutcome(input?: PactiumRecord): Promise<PactiumProofEnvelope>;
-  recordOperationReceipt(input?: PactiumRecord & {
-    profile?: "receipt" | "on-change";
-    changeKey?: string;
-    changeDigest?: string;
-    finalizeEnvelopeExtensions?: ((envelope: PactiumProofEnvelope) => unknown | Promise<unknown>) | null;
-  }): Promise<
-    | (PactiumProofEnvelope & { disposition: "recorded" | "replayed" })
-    | (PactiumRecord & { disposition: "unchanged"; envelopeId: string; receiptId: string })
-  >;
-  recordOperation(input?: PactiumRecord): Promise<PactiumProofEnvelope>;
-  recordOperations(inputs?: PactiumRecord[]): Promise<PactiumRecord & { envelopes: PactiumProofEnvelope[] }>;
-  lookupOpenIntent(intentId: string): Promise<PactiumRecord>;
-  lookupOutcome(intentId: string): Promise<PactiumRecord>;
-  lookupReceipt(receiptId: string): Promise<PactiumRecord>;
-  createAppendCondition(input?: PactiumRecord): PactiumRecord;
-  getLedgerCursor(input?: PactiumRecord): Promise<PactiumRecord>;
-  getWorkspaceCursor(input?: PactiumRecord): Promise<PactiumRecord>;
-  verifyCursor(cursor: PactiumRecord, context?: PactiumRecord): boolean;
-  advanceTrustedHead(input?: PactiumRecord): PactiumRecord;
-  planRecovery(input?: PactiumRecord): PactiumRecord;
-  getWorkspaceProjection(workspaceId?: string, options?: PactiumRecord & { limit?: number }): Promise<PactiumRecord>;
-  proveWorkspaceMembership(input?: PactiumRecord): Promise<PactiumRecord>;
-  verifyEnvelope(envelope: PactiumProofEnvelope, options?: PactiumRecord): Promise<PactiumVerificationResult>;
-  exportProofBundle(envelopeOrId: PactiumProofEnvelope | string, options?: PactiumRecord): Promise<PactiumProofBundle>;
-  createExtension(extension: PactiumRecord): Promise<PactiumRecord>;
-  storeEnvelope(envelope: PactiumProofEnvelope): Promise<PactiumProofEnvelope>;
-  protocolCatalog(): Promise<PactiumRecord>;
-  doctor(options?: { rebuild?: boolean }): Promise<PactiumRecord>;
-  compactStorage(options?: { dryRun?: boolean; reclaimPages?: number }): Promise<PactiumRecord>;
-  resolveBlock(cid: string): Promise<(PactiumRecord & { bytes?: Uint8Array }) | null>;
-  hasBlock(cid: string): Promise<boolean>;
-  readLedgerHead(id?: string): Promise<PactiumLedgerHead | null>;
-  readLedgerLeaf(index: number): Promise<PactiumRecord | null>;
-  readProtocolObject(scope: string, key: string, fallback?: unknown): Promise<unknown>;
-  listProtocolObjectKeys(scope: string): Promise<string[]>;
-  withMutationTransaction<T>(task: (tx: PactiumTransactionContext) => T | Promise<T>): Promise<T>;
-  close(): Promise<void>;
 }

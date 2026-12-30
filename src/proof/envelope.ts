@@ -1,5 +1,4 @@
 import { canonicalEncode, normalizeCanonicalValue } from "../canonical/jcs.js";
-import { verifyLedgerHeadSignature } from "../ledger/signed-head.js";
 import {
   PACTIUM_PROOF_TYPES,
   PACTIUM_PROTOCOL,
@@ -8,44 +7,47 @@ import {
 } from "../protocol/constants.js";
 import { cidForCanonical, createId, protocolHash } from "../protocol/hashing.js";
 import type {
+  PactiumBlockReader,
+  PactiumBlockStore,
+  PactiumIndexProofContext,
   PactiumLedgerHead,
   PactiumProofEnvelope,
   PactiumRecord,
-  PactiumStoragePort,
   PactiumVerificationFailure,
   PactiumVerificationResult
 } from "../protocol/types.js";
 import { asArray, asRecord, nowIso, safeText } from "../shared/records.js";
 import { createVerificationFailure } from "../verification/failure.js";
 import { createDefaultProofVerifierRegistry, type ProofVerifierFn } from "./registry.js";
+import { verifyLedgerHeadSignature } from "./signed-head.js";
 
 export async function createProofRef(
-  storage: PactiumStoragePort,
+  blocks: PactiumBlockStore,
   proof: PactiumRecord
 ): Promise<PactiumRecord> {
   const normalized = normalizeCanonicalValue(proof);
-  const block = await storage.putBlock(normalized, { kind: "proof-material" });
+  const block = await blocks.putBlock(normalized);
   return {
     proofType: safeText(proof["proofType"]),
-    cid: String(block["cid"]),
+    cid: String(block.cid),
     proofHash: protocolHash("proof.envelope", normalized),
     proof: normalized
   };
 }
 
 export async function materializeExtension(
-  storage: PactiumStoragePort,
+  blocks: PactiumBlockStore,
   extension: PactiumRecord
 ): Promise<PactiumRecord> {
   const name = safeText(extension["name"]);
   if (!name) throw new TypeError("Proof extension requires a non-empty name.");
   const critical = extension["critical"] === true;
   const value = normalizeCanonicalValue(extension["value"] ?? null);
-  const block = await storage.putBlock({ name, critical, value }, { kind: "proof-extension" });
+  const block = await blocks.putBlock({ name, critical, value });
   return {
     name,
     critical,
-    cid: String(block["cid"]),
+    cid: String(block.cid),
     extensionHash: protocolHash("proof.extension", { name, critical, value }),
     value
   };
@@ -102,7 +104,7 @@ export function finalizeEnvelope(input: {
 export async function verifyProofEnvelope(
   envelope: PactiumProofEnvelope,
   options: {
-    readonly storage?: Pick<PactiumStoragePort, "getBlock"> | null;
+    readonly blocks?: PactiumBlockReader | null | undefined;
     readonly supportedCriticalExtensions?: readonly string[] | undefined;
     readonly proofVerifiers?: Record<string, ProofVerifierFn>;
     readonly requireAllProofs?: boolean;
@@ -110,6 +112,7 @@ export async function verifyProofEnvelope(
     readonly trustedManifest?: PactiumRecord | null | undefined;
     readonly ledgerHeadSignatures?: readonly PactiumRecord[];
     readonly trustPolicy?: string | undefined;
+    readonly indexContext?: PactiumIndexProofContext | undefined;
     readonly maxProofBytes?: number;
     readonly failOnProofSizeWarning?: boolean;
   } = {}
@@ -139,7 +142,6 @@ export async function verifyProofEnvelope(
     );
   }
 
-  // Check critical extensions
   const supported = new Set(asArray<string>(options.supportedCriticalExtensions));
   for (const extName of asArray<string>(envelope.criticalExtensions)) {
     if (!supported.has(extName)) {
@@ -154,7 +156,6 @@ export async function verifyProofEnvelope(
     }
   }
 
-  // Verify extension material hashes
   for (const ext of asArray<PactiumRecord>(envelope.extensions)) {
     const expectedHash = protocolHash("proof.extension", {
       name: safeText(ext["name"]),
@@ -172,7 +173,6 @@ export async function verifyProofEnvelope(
     }
   }
 
-  // Verify embedded / stored proofRefs
   const registry = createDefaultProofVerifierRegistry(options.proofVerifiers ?? {});
   const maxProofBytes = Number(options.maxProofBytes ?? 0);
   if (envelope.proofRefs !== undefined && !Array.isArray(envelope.proofRefs)) {
@@ -194,9 +194,9 @@ export async function verifyProofEnvelope(
     const ref = rawRef as PactiumRecord;
     const proofType = safeText(ref["proofType"]);
     let material = ref["proof"] ? asRecord(ref["proof"]) : null;
-    if (!material && options.storage && typeof ref["cid"] === "string") {
-      const block = await options.storage.getBlock(ref["cid"]);
-      if (block?.["value"]) material = asRecord(block["value"]);
+    if (!material && options.blocks && typeof ref["cid"] === "string") {
+      const block = await options.blocks.getBlock(ref["cid"]);
+      if (block?.value) material = asRecord(block.value);
     }
     if (!material) {
       failures.push(
@@ -246,11 +246,13 @@ export async function verifyProofEnvelope(
       continue;
     }
     checked.push(proofType);
-    const ok = verifier(material, {
+    const verifierContext: PactiumRecord = {
       head: asRecord(envelope.ledgerHead),
       oldHead: asRecord(material["oldHead"]),
-      newHead: asRecord(envelope.ledgerHead)
-    });
+      newHead: asRecord(envelope.ledgerHead),
+      ...(options.indexContext ?? {})
+    };
+    const ok = verifier(material, verifierContext);
     if (!ok) {
       failures.push(
         createVerificationFailure({
@@ -269,7 +271,6 @@ export async function verifyProofEnvelope(
 
   const proofStructurallyValid = failures.length === 0;
 
-  // Verify ledger head trust policy
   const trustPolicy = options.trustPolicy ?? PACTIUM_TRUST_POLICIES.structural;
   let ledgerHeadSignatureValid = false;
   let ledgerHeadTrusted = false;

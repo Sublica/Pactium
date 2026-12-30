@@ -1,5 +1,5 @@
-// Pure TypeScript, zero-I/O Pactium v1 core entrypoint.
-// Runs identically on Cloudflare Workers (workerd), Node 22/24/26, and containers.
+// Pure TypeScript, zero-I/O Pactium v1 universal algorithm & proof utility library.
+// Runs identically on Cloudflare Workers (workerd), Node 22/24/26, browsers, and containers.
 
 export {
   ENVELOPE_DOMAINS,
@@ -21,8 +21,6 @@ export {
   ML_DSA_87_SPKI_HEADER_HEX,
   PACTIUM_BUNDLE_ENCODING,
   PACTIUM_CRYPTO_SUITE,
-  PACTIUM_HTTP_MAX_BODY_BYTES,
-  PACTIUM_HTTP_PROTOCOL,
   PACTIUM_INDEX_ENGINE,
   PACTIUM_INDEX_SPLITTER,
   PACTIUM_PACKAGE_VERSION,
@@ -41,22 +39,20 @@ export type {
   BlindCommitmentPolicyConfig,
   BlindTokenVerificationResult,
   BlindWriteToken,
-  D1DatabaseLike,
-  D1PreparedStatementLike,
+  DagCompactionPlanResult,
   DagConsistencyResult,
   DagEquivocationFinding,
-  DurableObjectSqlCursor,
-  DurableObjectSqlStorageLike,
-  DurableObjectStorageLike,
   EligibleSigner,
   EnvelopeSignatureEntry,
   LedgerConsistencyProof,
   LedgerInclusionProof,
+  MerkleSubtreeNode,
   MlDsa87KeyPair,
+  PactiumBlockReader,
+  PactiumBlockRecord,
+  PactiumBlockStore,
   PactiumCanonicalValue,
   PactiumCborValue,
-  PactiumCore,
-  PactiumCoreOptions,
   PactiumIndexEngine,
   PactiumIndexProofContext,
   PactiumIndexScanOptions,
@@ -65,7 +61,6 @@ export type {
   PactiumProofEnvelope,
   PactiumProofOptions,
   PactiumRecord,
-  PactiumStoragePort,
   PactiumVerificationFailure,
   PactiumVerificationResult,
   PayloadMode,
@@ -192,7 +187,7 @@ export {
   createBlindCommitmentPolicy,
   createStructuredFactPolicy,
   validateProofPolicyConfig
-} from "./core/policy.js";
+} from "./protocol/policy.js";
 
 export {
   computeBlindCommitHash,
@@ -200,6 +195,7 @@ export {
   computeDagMergeStateRoot,
   createBlindCommit,
   isSortedUniqueHashes,
+  planDagCausalCompaction,
   validateBlindCommitAgainstPolicy,
   verifyDagConsistency
 } from "./dag/hash-dag.js";
@@ -212,8 +208,6 @@ export {
   verifySnapshotProof
 } from "./snapshot/snapshot-proof.js";
 
-export { createMemoryStoragePort } from "./storage/memory.js";
-
 export {
   PactiumLifecycleError,
   createVerificationFailure
@@ -224,13 +218,15 @@ export {
   createCompactRange,
   createLedgerConsistencyProof,
   createLedgerInclusionProof,
-  createLedgerTransparencyLog,
+  createSubtreeConsistencyProof,
+  createSubtreeInclusionProof,
   emptyTreeHash,
   ledgerLeafHash,
   ledgerNodeHash,
   verifyLedgerConsistencyProof,
-  verifyLedgerInclusionProof
-} from "./ledger/transparency-log.js";
+  verifyLedgerInclusionProof,
+  type SubtreeHashLookup
+} from "./proof/merkle.js";
 
 export {
   advanceTrustedHead,
@@ -238,31 +234,19 @@ export {
   ledgerHeadSigningPayload,
   signLedgerHead,
   verifyLedgerHeadSignature
-} from "./ledger/signed-head.js";
+} from "./proof/signed-head.js";
 
 export {
+  createMemoryBlockStore,
   createVerifiableIndexEngine,
   verifyIndexProof
 } from "./index-engine/snapshot-merkle-index.js";
 
-export { createAppendCondition, assertAppendCondition } from "./core/append-condition.js";
 export {
-  advanceTo,
-  covers,
-  createTrackingCursor,
-  samePositionAs,
-  verifyTrackingCursor
-} from "./core/tracking-cursor.js";
-export { createContentAddressedStore } from "./core/content-addressed-store.js";
-export { createAppendOnlyEventLog } from "./core/append-only-event-log.js";
-export {
-  createStateCommitStore,
-  type PactiumCommitVerification
-} from "./core/state-commit-store.js";
-export { createPactium } from "./core/pactium-core.js";
-export { verifyProofEnvelope } from "./proof/envelope.js";
+  createProofRef,
+  finalizeEnvelope,
+  materializeExtension,
+  verifyProofEnvelope
+} from "./proof/envelope.js";
 export { createDefaultProofVerifierRegistry, type ProofVerifierFn } from "./proof/registry.js";
 export { buildProofBundle, verifyProofBundle } from "./proof/bundle.js";
-export { createRepairPlanner } from "./repair/planner.js";
-export { createMaintenanceTaskEngine } from "./maintenance/task-engine.js";
-export { runPactiumQualityGateProfile } from "./quality/profile-runner.js";

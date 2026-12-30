@@ -10,7 +10,7 @@ import {
   computeMerkleTreeRoot,
   createBlindCommit,
   createBlindCommitmentPolicy,
-  createPactium,
+  createCompactRange,
   createSnapshotProof,
   createStructuredFactPolicy,
   deriveEpochAuthKey,
@@ -18,9 +18,11 @@ import {
   encodeStandardBase64,
   generateMlDsa87KeyPair,
   ledgerLeafHash,
+  planDagCausalCompaction,
   protocolHash,
   signEnvelope,
   utf8Encode,
+  validateBlindCommitAgainstPolicy,
   validateProofPolicyConfig,
   verifyDagConsistency,
   verifySnapshotProof
@@ -49,12 +51,17 @@ test("ProofPolicyConfig validation guards", () => {
   assert.throws(() => validateProofPolicyConfig({ ...valid, policyId: "" }), ProofPolicyError);
   assert.throws(() => validateProofPolicyConfig({ ...valid, payloadMode: "bad" }), ProofPolicyError);
   assert.throws(() => validateProofPolicyConfig({ ...valid, topologyMode: "bad" }), ProofPolicyError);
+  assert.throws(() => validateProofPolicyConfig({ ...valid, quorumPolicy: null }), ProofPolicyError);
   assert.throws(
     () => validateProofPolicyConfig({ ...valid, quorumPolicy: { ...valid.quorumPolicy, mode: "bad" } }),
     ProofPolicyError
   );
   assert.throws(
     () => validateProofPolicyConfig({ ...valid, quorumPolicy: { ...valid.quorumPolicy, minSigners: 0 } }),
+    ProofPolicyError
+  );
+  assert.throws(
+    () => validateProofPolicyConfig({ ...valid, quorumPolicy: { ...valid.quorumPolicy, eligibleSigners: null } }),
     ProofPolicyError
   );
   assert.throws(
@@ -83,6 +90,10 @@ test("ProofPolicyConfig validation guards", () => {
       }),
     ProofPolicyError
   );
+  assert.throws(
+    () => validateProofPolicyConfig({ ...valid, snapshotPolicy: null }),
+    ProofPolicyError
+  );
   assert.ok(
     createBlindCommitmentPolicy({
       quorumPolicy: { mode: "single", minSigners: 1, eligibleSigners: [s1.eligible] }
@@ -90,7 +101,7 @@ test("ProofPolicyConfig validation guards", () => {
   );
 });
 
-test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Compaction + Pruning", async () => {
+test("Pure Zero-I/O BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Compaction", () => {
   const s1 = makeSigner("node-1", 21, ["member"]);
   const s2 = makeSigner("node-2", 22, ["member"]);
   const s3 = makeSigner("node-3", 23, ["member"]);
@@ -117,13 +128,30 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     }
   });
 
-  const pactium = createPactium({ policy });
   const ledgerId = "room-99";
   const epoch0Key = deriveEpochAuthKey({ epochSecret: new Uint8Array(32).fill(1), ledgerId, epoch: 0 });
   const epoch1Key = deriveEpochAuthKey({ epochSecret: new Uint8Array(32).fill(2), ledgerId, epoch: 1 });
+  const commitsByHash = new Map();
+  const frontier = createCompactRange();
+  const leafHashes = [];
 
-  // Structured-fact methods must reject under blind_commitment policy
-  await assert.rejects(() => pactium.recordOperation({ operationId: "nope" }), /policy_payload_mode_mismatch|structured_fact/);
+  const appendCommit = (commit, authKey) => {
+    const res = validateBlindCommitAgainstPolicy({
+      commit,
+      policy,
+      existingCommitsByHash: commitsByHash,
+      existingCommitCount: commitsByHash.size,
+      epochAuthKey: authKey
+    });
+    if (!res.ok) return res;
+    if (!commitsByHash.has(commit.commitHash)) {
+      commitsByHash.set(commit.commitHash, commit);
+      const leaf = ledgerLeafHash({ commitHash: commit.commitHash, payloadCid: commit.payloadCid, seq: commit.seq });
+      leafHashes.push(leaf);
+      frontier.append(leaf);
+    }
+    return res;
+  };
 
   // 1. Genesis
   const p0 = utf8Encode("cipher-0");
@@ -139,15 +167,9 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     stateRoot: sr0,
     blindToken: deriveEpochBlindToken({ epochAuthKey: epoch0Key, ledgerId, epoch: 0, stateRoot: sr0, payloadCid: cid0, nonce: "0" })
   });
-  const r0 = await pactium.appendBlindCommit({ commit: c0, epochAuthKey: epoch0Key });
-  assert.equal(r0.ok, true);
-  assert.deepEqual(r0.heads, [c0.commitHash]);
+  assert.equal(appendCommit(c0, epoch0Key).ok, true);
 
-  // Idempotent replay succeeds
-  const r0Replay = await pactium.appendBlindCommit({ commit: c0, epochAuthKey: epoch0Key });
-  assert.equal(r0Replay.ok, true);
-
-  // 2. Two concurrent branches (Hash-DAG allows concurrent writers)
+  // 2. Two concurrent branches
   const pA = utf8Encode("cipher-A");
   const cidA = cidForBytes(pA);
   const srA = protocolHash("state.commit", { branch: "A" });
@@ -174,9 +196,9 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     stateRoot: srB,
     blindToken: deriveEpochBlindToken({ epochAuthKey: epoch0Key, ledgerId, epoch: 0, stateRoot: srB, payloadCid: cidB, nonce: "B" })
   });
-  assert.equal((await pactium.appendBlindCommit({ commit: cA, epochAuthKey: epoch0Key })).ok, true);
-  assert.equal((await pactium.appendBlindCommit({ commit: cB, epochAuthKey: epoch0Key })).ok, true);
-  assert.equal((await pactium.getDagHeads(ledgerId)).length, 2);
+  assert.equal(appendCommit(cA, epoch0Key).ok, true);
+  assert.equal(appendCommit(cB, epoch0Key).ok, true);
+  assert.equal(verifyDagConsistency({ commits: [...commitsByHash.values()], topologyMode: "hash_dag" }).heads.length, 2);
 
   // 3. Epoch advance without quorum envelope is rejected
   const pM = utf8Encode("cipher-merge-epoch-1");
@@ -197,7 +219,7 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     stateRoot: srM,
     blindToken: deriveEpochBlindToken({ epochAuthKey: epoch1Key, ledgerId, epoch: 1, stateRoot: srM, payloadCid: cidM, nonce: "M" })
   });
-  const resNoQuorum = await pactium.appendBlindCommit({ commit: cMNoQuorum, epochAuthKey: epoch1Key });
+  const resNoQuorum = appendCommit(cMNoQuorum, epoch1Key);
   assert.equal(resNoQuorum.ok, false);
   assert.ok(resNoQuorum.failures.some((f) => f.code === "epoch_advance_quorum_missing"));
 
@@ -208,10 +230,7 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     signers: [s1, s2]
   });
   const cM = { ...cMNoQuorum, envelope: mergeEnv };
-  const resMerge = await pactium.appendBlindCommit({ commit: cM, epochAuthKey: epoch1Key });
-  assert.equal(resMerge.ok, true);
-  assert.deepEqual(resMerge.heads, [cM.commitHash]);
-  assert.equal((await pactium.getDagCommit(ledgerId, cM.commitHash))?.commitId, cM.commitId);
+  assert.equal(appendCommit(cM, epoch1Key).ok, true);
 
   // Byte-bound overflow rejected
   const oversized = createBlindCommit({
@@ -224,32 +243,29 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     stateRoot: srM,
     blindToken: deriveEpochBlindToken({ epochAuthKey: epoch1Key, ledgerId, epoch: 1, stateRoot: srM, payloadCid: cidM, nonce: "big" })
   });
-  const resBig = await pactium.appendBlindCommit({ commit: oversized, epochAuthKey: epoch1Key });
+  const resBig = appendCommit(oversized, epoch1Key);
   assert.equal(resBig.ok, false);
   assert.ok(resBig.failures.some((f) => f.code === "blind_commit_payload_bytes_out_of_bounds"));
 
-  // DAG consistency check & split-view detection
-  const dagOk = await pactium.verifyDagConsistency({
-    ledgerId,
+  // DAG consistency check & split-view / equivocation detection
+  const dagOk = verifyDagConsistency({
+    commits: [...commitsByHash.values()],
+    topologyMode: "hash_dag",
     trustedHeadHashes: [cA.commitHash, cB.commitHash],
     expectedEpochRoots: { 1: srM }
   });
   assert.equal(dagOk.ok, true);
+  assert.deepEqual(dagOk.heads, [cM.commitHash]);
 
-  const dagEquiv = await pactium.verifyDagConsistency({
-    ledgerId,
+  const dagEquiv = verifyDagConsistency({
+    commits: [...commitsByHash.values()],
+    topologyMode: "hash_dag",
     expectedEpochRoots: { 1: protocolHash("state.commit", { evil: true }) }
   });
   assert.equal(dagEquiv.ok, false);
   assert.ok(dagEquiv.findings.some((f) => f.code === "dag_equivocation_detected"));
 
-  // 4. Verifiable Snapshot Compaction with intermediate delta pruning
-  const leafHashes = [];
-  const head = await pactium.readLedgerHead();
-  for (let i = 0; i < head.size; i += 1) {
-    const entry = await pactium.readLedgerLeaf(i);
-    leafHashes.push(entry.leafHash);
-  }
+  // 4. Pure Verifiable Snapshot Compaction + planDagCausalCompaction
   const deltas = [cA, cB, cM].map((c) => ({
     commitHash: c.commitHash,
     payloadCid: c.payloadCid,
@@ -273,7 +289,6 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
     signers: [s1, s3]
   });
 
-  // Tampered snapshot root rejected before pruning!
   const tamperedSnap = {
     ...snapProof,
     checkpoint: {
@@ -281,32 +296,36 @@ test("BlindCommitment + Hash-DAG + Epoch Advance Quorum + Verifiable Snapshot Co
       nextStateRoot: protocolHash("state.commit", { tampered: true })
     }
   };
-  const badCommit = await pactium.commitSnapshot({
-    proof: tamperedSnap,
-    deltas,
-    expectedPrevStateRoot: c0.stateRoot
-  });
-  assert.equal(badCommit.ok, false);
-  assert.equal(badCommit.prunedCommitHashes.length, 0);
+  assert.equal(verifySnapshotProof(tamperedSnap, policy, { deltas, expectedPrevStateRoot: c0.stateRoot }).ok, false);
+  assert.equal(
+    verifySnapshotProof(snapProof, policy, {
+      deltas,
+      expectedPrevStateRoot: c0.stateRoot,
+      expectedNextLedgerHead: { size: frontier.size, rootHash: frontier.rootHash() },
+      requireSignedLedgerHeads: true
+    }).ok,
+    true
+  );
 
-  // Valid snapshot commits AND prunes intermediate deltas [c0, cA, cB] while retaining head [cM]!
-  const okCommit = await pactium.commitSnapshot({
-    proof: snapProof,
-    deltas,
-    expectedPrevStateRoot: c0.stateRoot
+  const plan = planDagCausalCompaction({
+    commits: [...commitsByHash.values()],
+    topologyMode: "hash_dag",
+    fromSeq: 0,
+    toSeq: 2,
+    parentHeadHashes: [cM.commitHash],
+    deltas
   });
-  assert.equal(okCommit.ok, true);
-  assert.equal(okCommit.prunedCommitHashes.length, 3);
-  assert.equal((await pactium.getLatestSnapshot(ledgerId))?.checkpoint.transitionHash, snapProof.checkpoint.transitionHash);
-  assert.equal(await pactium.getDagCommit(ledgerId, cA.commitHash), null);
-  assert.ok(await pactium.getDagCommit(ledgerId, cM.commitHash));
+  assert.equal(plan.ok, true);
+  assert.equal(plan.prunedCommitHashes.length, 3);
+  for (const h of plan.prunedCommitHashes) commitsByHash.delete(h);
 
-  // Post-compaction DAG consistency must succeed with recorded compacted frontier anchors
-  const postCompactDag = await pactium.verifyDagConsistency({ ledgerId });
+  const postCompactDag = verifyDagConsistency({
+    commits: [...commitsByHash.values()],
+    topologyMode: "hash_dag",
+    compactedAncestorHashes: plan.compactedAnchors
+  });
   assert.equal(postCompactDag.ok, true);
   assert.deepEqual(postCompactDag.heads, [cM.commitHash]);
-
-  await pactium.close();
 });
 
 test("Linear topology rejects forks, multi-parent commits, cycles, and epoch/seq regressions", () => {
@@ -323,7 +342,6 @@ test("Linear topology rejects forks, multi-parent commits, cycles, and epoch/seq
   assert.equal(forkCheck.ok, false);
   assert.ok(forkCheck.findings.some((f) => f.code === "dag_linear_fork_detected"));
 
-  // Disabled snapshot policy rejection
   const disabledPolicy = createBlindCommitmentPolicy({
     quorumPolicy: { mode: "single", minSigners: 1, eligibleSigners: [s1.eligible] },
     snapshotPolicy: { enabled: false, requireConsistencyProof: false, requireQuorumSignature: false }

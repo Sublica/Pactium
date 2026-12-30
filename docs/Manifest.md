@@ -4,22 +4,22 @@
 
 ## Runtime surface
 
-- `pactium`: host-neutral proof-first API.
-- `pactium/http`: host-controlled JSON adapter.
+- `pactium`: pure zero-I/O host-neutral proof-first library.
 - `pactium/package.json`: package metadata.
-- `bin/pactium.mjs`: doctor, local HTTP startup, operation lifecycle, envelope verification, and bundle verification.
+- `bin/pactium.mjs`: offline zero-database `verify-envelope` and `verify-bundle` CLI.
 
 ## Owned implementation
 
-- canonical values, protocol hashes, and content identifiers;
-- Operation Ledger, signed heads, and trust-policy primitives;
-- shared Verifiable Index Engine and workspace, state, checkpoint, lifecycle, idempotency, and causality structures;
-- Proof Envelopes, Proof Extensions, Proof Bundles, and verification;
-- JSON and SQLite Storage Port implementations;
-- deterministic repair planning and explicit maintenance tasks.
+- canonical values (JCS / CBOR), protocol hashes, and content identifiers;
+- post-quantum ML-DSA-87 envelopes, quorum receipts, signed heads, and trust-policy primitives;
+- MPC Shamir GF(256) secret sharing and epoch blind membership write tokens;
+- Hash-DAG blind commitment verification, causal compaction planning, and snapshot proofs;
+- RFC 6962 `createCompactRange` Merkle frontier and canonical Prolly Tree Verifiable Index Engine;
+- Proof Envelopes, Proof Extensions, Proof Bundles, and structured verification failures.
 
 ## Excluded implementation
 
+- database drivers, storage ports, HTTP servers, schedulers, repair executors, and host runtime state;
 - framework-specific aspects, policies, permissions, routes, commands, or evidence namespaces;
 - authentication, tenant isolation, public network security, business effects, hosted operation, and distributed consensus;
 - automatic repair execution, a resident maintenance scheduler, and historical state readers.

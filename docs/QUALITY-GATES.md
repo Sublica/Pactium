@@ -32,8 +32,8 @@ Proof vectors are protocol fixtures. Changing expected vectors requires an expli
 End-to-end integration tests must cover:
 
 - Fresh local data directory initialization.
-- Root proof-first API imports.
-- `pactium/http` imports.
+- Zero-I/O root package imports (`pactium` and `pactium/package.json`).
+- Offline CLI verification (`verify-envelope` and `verify-bundle`).
 - Intent append, Open Intent lookup, Outcome append, and Outcome lookup.
 - Idempotency replay for Intent and Outcome.
 - Workspace Projection order and membership proofs, without treating projections as tenant isolation.
@@ -51,7 +51,7 @@ Integration tests must use the public API whenever possible. Tests that reach pr
 
 Regression tests must include checked-in snapshots or fixtures for:
 
-- Package root exports, `pactium/http` exports, and the package metadata export.
+- Package root exports and the package metadata export.
 - Public TypeScript declaration digests.
 - Protocol profile constants.
 - Proof vector outputs.

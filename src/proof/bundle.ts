@@ -7,10 +7,11 @@ import {
 } from "../protocol/constants.js";
 import { cidForBytes, protocolHash } from "../protocol/hashing.js";
 import type {
+  PactiumBlockReader,
+  PactiumIndexProofContext,
   PactiumProofBundle,
   PactiumProofEnvelope,
   PactiumRecord,
-  PactiumStoragePort,
   PactiumVerificationFailure
 } from "../protocol/types.js";
 import {
@@ -48,9 +49,9 @@ function readU32BE(bytes: Uint8Array, offset: number): number {
 
 export async function buildProofBundle(input: {
   readonly envelope: PactiumProofEnvelope;
-  readonly storage: PactiumStoragePort;
+  readonly blocks: PactiumBlockReader;
 }): Promise<PactiumProofBundle> {
-  const { envelope, storage } = input;
+  const { envelope, blocks } = input;
   const blockCids = new Set<string>();
   if (typeof envelope.factRef?.["cid"] === "string") blockCids.add(envelope.factRef["cid"]);
   for (const ref of asArray<PactiumRecord>(envelope.proofRefs)) {
@@ -66,7 +67,7 @@ export async function buildProofBundle(input: {
 
   const sortedCids = [...blockCids].sort();
   for (const cid of sortedCids) {
-    const block = await storage.getBlock(cid);
+    const block = await blocks.getBlock(cid);
     if (!block?.bytes) continue;
     const cidBytes = utf8Encode(cid);
     const recordHeader = concatBytes(writeU32BE(cidBytes.byteLength), cidBytes, writeU32BE(block.bytes.byteLength));
@@ -121,6 +122,7 @@ export async function verifyProofBundle(
     readonly trustPolicy?: string;
     readonly trustedManifest?: PactiumRecord | null;
     readonly supportedCriticalExtensions?: readonly string[];
+    readonly indexContext?: PactiumIndexProofContext | undefined;
   } = {}
 ) {
   const failures: PactiumVerificationFailure[] = [];
@@ -171,7 +173,6 @@ export async function verifyProofBundle(
     return { protocol: PACTIUM_PROTOCOL, ok: false, failures };
   }
 
-  // Decode and verify all blocks in the stream
   const blocksByCid = new Map<string, Uint8Array>();
   let cursor = MAGIC_BYTES.byteLength;
   while (cursor < binary.byteLength) {
@@ -233,20 +234,20 @@ export async function verifyProofBundle(
     );
   }
 
-  // Verify envelope with an ephemeral read-only block lookup over the bundle blocks
-  const bundleBlockView: Pick<PactiumStoragePort, "getBlock"> = {
-    async getBlock(cid: string) {
+  const bundleBlockView: PactiumBlockReader = {
+    getBlock(cid: string) {
       const raw = blocksByCid.get(cid);
       if (!raw) return null;
-      return { cid, bytes: raw, value: canonicalDecode(raw) };
+      return { cid, bytes: raw, byteLength: raw.byteLength, value: canonicalDecode(raw) };
     }
   };
 
   const envelopeResult = await verifyProofEnvelope(bundle.envelope, {
-    storage: bundleBlockView,
+    blocks: bundleBlockView,
     trustPolicy: options.trustPolicy,
     trustedManifest: options.trustedManifest,
-    supportedCriticalExtensions: options.supportedCriticalExtensions
+    supportedCriticalExtensions: options.supportedCriticalExtensions,
+    indexContext: options.indexContext
   });
   failures.push(...envelopeResult.failures);
 

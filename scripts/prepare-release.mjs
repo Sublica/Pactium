@@ -240,7 +240,7 @@ async function updateChangelog({ version, currentVersion, date, summary, entries
     entries: nextEntries
   })}`);
 
-  const releaseRef = `[${version}]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v${version}`;
+  const releaseRef = `[${version}]: https://github.com/Sublica/Pactium/releases/tag/v${version}`;
   if (!next.includes(`[${version}]:`)) {
     const firstReference = /\n\[\d+\.\d+\.\d+\]: /;
     if (firstReference.test(next)) {
@@ -315,16 +315,9 @@ async function main() {
   await writeJson("package-lock.json", packageLock, options.dryRun, changed);
 
   await replaceOne(
-    "src/protocol/constants.js",
-    /export const PACTIUM_PACKAGE_VERSION = "\d+\.\d+\.\d+";/g,
-    `export const PACTIUM_PACKAGE_VERSION = "${options.version}";`,
-    options.dryRun,
-    changed
-  );
-  await replaceOne(
-    "src/index.d.ts",
-    /export const PACTIUM_PACKAGE_VERSION: "\d+\.\d+\.\d+";/g,
-    `export const PACTIUM_PACKAGE_VERSION: "${options.version}";`,
+    "src/protocol/constants.ts",
+    /export const PACTIUM_PACKAGE_VERSION = "\d+\.\d+\.\d+" as const;/g,
+    `export const PACTIUM_PACKAGE_VERSION = "${options.version}" as const;`,
     options.dryRun,
     changed
   );

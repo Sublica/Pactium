@@ -9,9 +9,16 @@
 import crypto from "node:crypto";
 import { pathToFileURL } from "node:url";
 import {
+  PACTIUM_PROTOCOL,
+  PACTIUM_SCHEMA_VERSION,
   canonicalDecode,
   canonicalEncode,
-  createPactium,
+  createLedgerInclusionProof,
+  createMemoryBlockStore,
+  createProofRef,
+  finalizeEnvelope,
+  ledgerLeafHash,
+  protocolHash,
   protocolHashHex
 } from "../dist/index.js";
 
@@ -248,18 +255,42 @@ export function gateEvidenceToReceiptInput(payload) {
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (isMain) {
-  const pactium = createPactium({ dataDir: "./.pactium" });
-  const envelope = await pactium.recordOperationReceipt({
-    profile: "on-change",
+  const blocks = createMemoryBlockStore();
+  const fact = {
+    factType: "operation.receipt",
     operationId: "gate.dispatch.decision",
     workspaceId: "agentops",
-    idempotencyKey: "gate-run-001",
-    changeKey: "aor.gate:dispatch",
-    changeDigest: "example-revision-1",
-    status: "succeeded"
+    status: "succeeded",
+    changeDigest: protocolHash("operation.receipt.change", "example-revision-1"),
+    createdAt: new Date().toISOString()
+  };
+  const factBlock = await blocks.putBlock(fact);
+  const leafHex = protocolHashHex("block", fact);
+  const leafHash = ledgerLeafHash(fact);
+  const incProof = createLedgerInclusionProof({ leafHashes: [leafHash], index: 0 });
+  const proofRef = await createProofRef(blocks, incProof);
+  const envelope = finalizeEnvelope({
+    envelopeKind: "receipt",
+    factType: "operation.receipt",
+    factId: "rcpt_gate_001",
+    factRef: {
+      cid: factBlock.cid,
+      factCid: factBlock.cid,
+      factHash: `sha256:${leafHex}`,
+      ledgerEventId: "ledger_event_001",
+      ledgerIndex: 0
+    },
+    ledgerHead: {
+      protocol: PACTIUM_PROTOCOL,
+      schema: PACTIUM_SCHEMA_VERSION,
+      size: 1,
+      rootHash: leafHex,
+      root: leafHash
+    },
+    proofRefs: [proofRef],
+    createdAt: fact.createdAt
   });
-  const fact = (await pactium.readLedgerLeaf(envelope.factRef.ledgerIndex))?.fact;
-  const materialBlock = await pactium.resolveBlock(envelope.proofRefs[0].cid);
+  const materialBlock = await blocks.getBlock(envelope.proofRefs[0].cid);
   const material = materialBlock?.bytes ? canonicalDecode(materialBlock.bytes) : null;
   const evidence = gateEvidenceFromEnvelope(envelope, {
     fact,
@@ -273,5 +304,4 @@ if (isMain) {
     valid: validateGateEvidence(evidence).ok,
     locator: pactiumLocatorFromGateEvidence(evidence)
   }, null, 2));
-  await pactium.close();
 }

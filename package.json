@@ -46,31 +46,6 @@
       "import": "./dist/index.js",
       "default": "./dist/index.js"
     },
-    "./storage/memory": {
-      "types": "./dist/storage/memory.d.ts",
-      "import": "./dist/storage/memory.js",
-      "default": "./dist/storage/memory.js"
-    },
-    "./storage/do-sqlite": {
-      "types": "./dist/storage/do-sqlite.d.ts",
-      "import": "./dist/storage/do-sqlite.js",
-      "default": "./dist/storage/do-sqlite.js"
-    },
-    "./storage/d1": {
-      "types": "./dist/storage/d1.d.ts",
-      "import": "./dist/storage/d1.js",
-      "default": "./dist/storage/d1.js"
-    },
-    "./storage/node-sqlite": {
-      "types": "./dist/storage/node-sqlite.d.ts",
-      "import": "./dist/storage/node-sqlite.js",
-      "default": "./dist/storage/node-sqlite.js"
-    },
-    "./http": {
-      "types": "./dist/http.d.ts",
-      "import": "./dist/http.js",
-      "default": "./dist/http.js"
-    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -122,7 +97,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "start": "pactium serve",
     "release:prepare": "node scripts/prepare-release.mjs",
     "docs:sync-version": "node scripts/update-published-doc-versions.mjs --write",
     "test": "npm run build && node --test \"tests/pactium/*.test.mjs\"",

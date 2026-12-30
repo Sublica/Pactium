@@ -19,7 +19,7 @@ import type {
 import { decodeStrictStandardBase64, encodeStandardBase64 } from "../shared/bytes.js";
 import { asArray, asRecord, nowIso, safeText } from "../shared/records.js";
 import { createVerificationFailure } from "../verification/failure.js";
-import { verifyLedgerConsistencyProof } from "./transparency-log.js";
+import { verifyLedgerConsistencyProof } from "./merkle.js";
 
 function positiveQuorum(value: unknown): number {
   const normalized = Number(value ?? 1);
@@ -311,12 +311,29 @@ export function verifyLedgerHeadSignature(
 export function advanceTrustedHead(input: {
   readonly oldHead?: { readonly size: number; readonly rootHash: string; readonly ledgerId?: string };
   readonly newHead?: { readonly size: number; readonly rootHash: string; readonly ledgerId?: string } & PactiumRecord;
-  readonly proof?: LedgerConsistencyProof;
+  readonly proof?: LedgerConsistencyProof | null;
   readonly manifest?: PactiumRecord | null;
   readonly trustedManifest?: PactiumRecord | null;
   readonly signatures?: readonly PactiumRecord[];
 } = {}) {
   const failures: PactiumVerificationFailure[] = [];
+  if (
+    !input.newHead ||
+    typeof input.newHead !== "object" ||
+    !Number.isSafeInteger(input.newHead.size) ||
+    input.newHead.size < 0 ||
+    typeof input.newHead.rootHash !== "string" ||
+    !input.newHead.rootHash
+  ) {
+    failures.push(
+      createVerificationFailure({
+        layer: "trusted-head",
+        code: "invalid_new_head",
+        message: "New Ledger head requires a non-negative integer size and non-empty rootHash."
+      })
+    );
+    return { protocol: PACTIUM_PROTOCOL, ok: false, failures };
+  }
   if (
     !input.proof ||
     !verifyLedgerConsistencyProof({

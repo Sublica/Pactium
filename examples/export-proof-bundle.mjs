@@ -1,40 +1,50 @@
-/**
- * Example: Export and Verify a Proof Bundle
- *
- * Demonstrates exporting a portable proof bundle from a recorded operation
- * and verifying it without access to local Pactium storage.
- */
-import { createPactium, verifyProofBundle } from "../dist/index.js";
+import {
+  PACTIUM_PROTOCOL,
+  PACTIUM_SCHEMA_VERSION,
+  buildProofBundle,
+  createLedgerInclusionProof,
+  createMemoryBlockStore,
+  createProofRef,
+  finalizeEnvelope,
+  ledgerLeafHash,
+  verifyProofBundle
+} from "../dist/index.js";
 
-const pactium = createPactium({ dataDir: "./.pactium" });
+const blocks = createMemoryBlockStore();
+const fact = { factType: "operation.receipt", operationId: "workspace.config.update" };
+const factBlock = await blocks.putBlock(fact);
+const leafHash = ledgerLeafHash(fact);
+const inclusion = createLedgerInclusionProof({ leafHashes: [leafHash], index: 0 });
+const proofRef = await createProofRef(blocks, inclusion);
 
-// Record an operation
-const envelope = await pactium.recordOperation({
-  operationId: "workspace.config.update",
-  workspaceId: "settings-workspace",
-  idempotencyKey: "update-theme-intent",
-  outcomeIdempotencyKey: "update-theme-outcome",
-  input: { setting: "theme", value: "dark" },
-  stateMutations: [
-    { key: "settings/theme", value: { mode: "dark", updatedBy: "user-1" } }
-  ]
+const envelope = finalizeEnvelope({
+  envelopeKind: "receipt",
+  factType: "operation.receipt",
+  factId: "rcpt_theme",
+  factRef: { cid: factBlock.cid },
+  ledgerHead: {
+    protocol: PACTIUM_PROTOCOL,
+    schema: PACTIUM_SCHEMA_VERSION,
+    size: 1,
+    rootHash: leafHash,
+    root: leafHash
+  },
+  proofRefs: [proofRef]
 });
 
-console.log("Operation recorded:", envelope.envelopeId);
-
-// Export as a portable proof bundle
-const bundle = await pactium.exportProofBundle(envelope);
-
-console.log("Bundle exported:");
-console.log("  Type:", bundle.bundleType);
-console.log("  Hash:", bundle.bundleHash);
-console.log("  Blocks:", bundle.index?.length ?? 0, "content-addressed blocks");
-
-// Verify the bundle independently (no local storage needed)
+const bundle = await buildProofBundle({ envelope, blocks });
 const result = await verifyProofBundle(bundle);
 
-console.log(JSON.stringify({
-  verified: result.ok,
-  bundleHash: result.bundleHash,
-  failures: result.failures
-}, null, 2));
+console.log(
+  JSON.stringify(
+    {
+      verified: result.ok,
+      bundleType: bundle.bundleType,
+      bundleHash: result.bundleHash,
+      blocks: bundle.index?.length ?? 0,
+      failures: result.failures
+    },
+    null,
+    2
+  )
+);

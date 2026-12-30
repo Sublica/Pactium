@@ -71,10 +71,10 @@ The current SQLite format stores canonical bytes as BLOBs, applies adaptive Brot
 
 Verifier manifests are the production trust-anchor object. They support signer validity windows, signer revocation, quorum policy metadata, external witness metadata, public checkpoint metadata, and gossip policy metadata. Pactium validates structural proof correctness separately from trusted signature status so a verifier can report a structurally valid but untrusted envelope. See [Trust Anchors](./TRUST-ANCHORS.md).
 
-## HTTP Adapter
+## Host-Owned Transport And Storage
 
-`pactium/http` is a public JSON transport adapter for host-controlled service integration. It exposes the proof-first core calls for operation lifecycle, Proof Envelope and Proof Bundle verification, bundle export, workspace projections, cursor paging, append conditions, trusted-head advancement, repair planning, maintenance tasks, extensions, and stored envelopes. It does not add authentication, authorization, witness networking, policy decisions, or host side-effect execution.
+Pactium ships strictly as a zero-I/O algorithm and proof-verification library (`"."` and `"./package.json"`). Persistent storage drivers (SQLite, D1, Durable Objects), HTTP servers, authentication, authorization, witness networking, policy decisions, and host side-effect execution remain owned by embedding hosts.
 
 ## Current Non-Surfaces
 
-The current package does not ship a separate per-workspace FIFO lane queue, a repair executor that appends Repair Facts, or pressure-profile baseline regression enforcement. Storage supports manifest-bound local JSON and SQLite adapters behind the same Storage Port.
+The current package does not ship storage adapters, an HTTP adapter, a separate per-workspace FIFO lane queue, a repair executor that appends Repair Facts, or pressure-profile baseline regression enforcement.

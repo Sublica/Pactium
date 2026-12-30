@@ -28,7 +28,7 @@ During the `0.x` series, minor versions may include breaking changes. The protoc
 
 ### Current protocol/data format: pactium.v1
 
-Pactium 1.0.x uses the `pactium.v1` protocol (`pq-mldsa87-v1`, FIPS 204 ML-DSA-87), strict RFC 8785 JCS with Unicode NFC on keys and strings, RFC 8949 deterministic CBOR, and thin subpath `StoragePort` adapters (`pactium/storage/memory`, `pactium/storage/do-sqlite`, `pactium/storage/d1`, `pactium/storage/node-sqlite`). Key constraints:
+Pactium 1.0.x uses the `pactium.v1` protocol (`pq-mldsa87-v1`, FIPS 204 ML-DSA-87), strict RFC 8785 JCS with Unicode NFC on keys and strings, and RFC 8949 deterministic CBOR as a pure zero-I/O library (`"."` and `"./package.json"`). Database drivers, storage ports, and HTTP servers are owned by embedding hosts. Key constraints:
 
 - **Fresh current directories only** -- Pactium does not read, dual-write, or migrate non-current formats
 - **Latest schema only** -- there is no support for loading older schema versions
@@ -55,7 +55,7 @@ Pactium is pure ESM. It cannot be loaded via `require()`. If your project uses C
 
 ```js
 // CommonJS interop
-const { createPactium } = await import("pactium");
+const { verifyProofEnvelope, verifyProofBundle } = await import("pactium");
 ```
 
 ## ESM-Only Package
@@ -70,14 +70,14 @@ Pactium ships as a pure ES module. There is no CommonJS build and no dual-packag
 
 **If you see `ERR_MODULE_NOT_FOUND`:**
 
-- Ensure you're importing from the correct path (`pactium` or `pactium/http`)
+- Ensure you're importing from the root package (`pactium`) or `pactium/package.json`
 - Deep imports into `src/` are not part of the public API and may change without notice
 
 ## API Stability Tiers
 
 | Tier | Surface | Guarantee |
 | --- | --- | --- |
-| **Public** | Exports from `pactium` and `pactium/http` | Semver-governed; no removals in patch |
+| **Public** | Exports from `pactium` | Semver-governed; no removals in patch |
 | **Protocol Constants** | `PACTIUM_PROTOCOL`, `PACTIUM_PROTOCOL_PROFILE`, `HASH_DOMAINS` | Locked per protocol version |
 | **Type Declarations** | `.d.ts` exports | Stable within minor version |
 | **CLI** | `pactium` commands | Stable within minor; new subcommands in minor |

@@ -6,17 +6,16 @@ This document covers the complete public API surface of the `pactium` package.
 
 | Export path | Description |
 | --- | --- |
-| `pactium` | Core proof-first protocol API |
-| `pactium/http` | HTTP adapter for the proof-first protocol API |
+| `pactium` | Pure zero-I/O TypeScript protocol, crypto, Merkle frontier, Prolly index, Hash-DAG, and proof-bundle library |
 | `pactium/package.json` | Package metadata |
 
 ---
 
 ## API Boundary
 
-The package surface is host-neutral. It provides protocol facts, proofs, storage mechanics, verification, repair planning, explicit maintenance calls, and a transport adapter. It does not provide host policy, authorization, side-effect execution, tenant isolation, or framework-specific integration modes.
+The package surface is host-neutral and strictly zero-I/O (zero `node:*` imports, zero database drivers, zero HTTP servers). It provides canonical serialization, post-quantum cryptography, Merkle frontiers, Prolly indexes, Hash-DAG commitment verification, snapshot proofs, and portable proof bundle verification. It does not provide persistence, host policy, authorization, side-effect execution, tenant isolation, or framework-specific integration modes.
 
-Operation inputs and results are reduced to protocol hashes in core facts. Pactium does not retain those values by default. A caller can deliberately persist a State Value through `stateMutations` or attach an explicit portable copy through a Proof Extension `value`; the host owns minimization and disclosure safety for both.
+Operation inputs and results are reduced to protocol hashes in core facts; their original values are not copied into facts or Proof Bundles. A caller can deliberately persist a State Value in host storage or attach an explicit portable copy through a Proof Extension `value`; the host owns minimization and disclosure safety for both.
 
 ---
 
@@ -28,67 +27,23 @@ These helpers are part of the public proof-first surface. They contain no host p
 
 Projects an arbitrary value into a bounded digest-ready shape (depth, key, string, and binary limits). It does not replace Canonical Value normalization.
 
-### Data-directory preflight
+### `createMemoryBlockStore()`
 
-| Export | Description |
-| --- | --- |
-| `PACTIUM_MANIFEST_FILE` | Manifest filename (`pactium-manifest.json`) |
-| `PACTIUM_SQLITE_FILE` | SQLite database filename (`pactium.sqlite`) |
-| `PROTOCOL_STORAGE_CATEGORY` | Category label for protocol-substrate artifacts |
-| `classifyProtocolStorageArtifact(relativePath)` | Returns `protocol-substrate` for manifest, SQLite, `cas/`, and `protocol/` paths |
-| `inspectDataDir({ dataDir })` | Reports whether a directory is empty or current-schema |
-| `assertCurrentDataDir({ dataDir })` | Throws when a non-current Pactium manifest is present |
-
-### `createContentAddressedStore({ storage })`
-
-Thin CAS facade over a Storage Port (`putBlock`, `getBlock`, `walk`, `verify`).
-
-### `createAppendOnlyEventLog({ storage, protocolObjectScope?, hashDomain?, createEventId? })`
-
-Append-only partition log stored in protocol objects. Defaults use `pactium-event-log` and `pactium.state-event`.
-
-### `createStateCommitStore({ storage, core, indexEngine, ... })`
-
-Host-neutral state-root commit helper. It records Operation Ledger evidence, append-only events, commit records, and idempotency claims. Hosts may override protocol-object scopes and id factories; they must not introduce product policy into Pactium.
+Creates an in-memory `PactiumBlockStore` (`putBlock`, `getBlock`, `hasBlock`) for zero-I/O Prolly index, Proof Envelope, and Proof Bundle operations. Hosts supply their own `PactiumBlockStore` implementation when persisting blocks in SQLite, D1, or Durable Objects.
 
 ```js
 import {
-  createPactium,
-  createStoragePort,
+  createMemoryBlockStore,
   createVerifiableIndexEngine,
-  createStateCommitStore,
-  createContentAddressedStore
+  verifyIndexProof
 } from "pactium";
 
-const storage = createStoragePort({ inMemory: true });
-const core = createPactium({ inMemory: true, storage });
-const indexEngine = createVerifiableIndexEngine({ storage });
-const state = createStateCommitStore({ storage, core, indexEngine });
-const cas = createContentAddressedStore({ storage });
-const block = await cas.putBlock({ path: "a.txt" });
-const commit = await state.commit({
-  scope: "workspace-a",
-  mutations: [{ action: "put", key: "a.txt", valueRef: block.cid }]
-});
+const blocks = createMemoryBlockStore();
+const indexEngine = createVerifiableIndexEngine({ blocks, domain: "state:workspace-a" });
+const index = await indexEngine.createIndex([{ key: "a.txt", valueRef: "ref:a" }]);
+const proof = await indexEngine.prove(index.root, "a.txt");
+verifyIndexProof(proof, { expectedDomain: "state:workspace-a", expectedRootHash: index.rootHash });
 ```
-
-## Core API (`pactium`)
-
-### `createPactium(options?)`
-
-Creates a Pactium instance with full protocol capabilities.
-
-```js
-import { createPactium } from "pactium";
-
-const pactium = createPactium({
-  dataDir: "./.pactium",  // Data directory path (default: ~/.pactium)
-  inMemory: false,        // Use in-memory storage (for testing)
-  storage: null           // Provide a pre-configured StoragePort
-});
-```
-
-**Returns:** `PactiumCore`
 
 The returned instance exposes:
 
@@ -717,73 +672,12 @@ await engine.runTask(gcTask);
 
 ---
 
-## HTTP Adapter API (`pactium/http`)
+## Offline CLI (`bin/pactium.mjs`)
 
-The HTTP adapter exposes Pactium's proof-first capabilities to local service processes and host-controlled gateways.
+`pactium` ships a zero-database, offline verification CLI:
 
-```js
-import {
-  PACTIUM_HTTP_PROTOCOL,
-  PACTIUM_HTTP_MAX_BODY_BYTES,
-  createPactiumHttpServer,
-  startPactiumHttpServer
-} from "pactium/http";
-
-const started = await startPactiumHttpServer({
-  dataDir: "./.pactium",
-  host: "127.0.0.1",
-  port: 7288,
-  maxBodyBytes: PACTIUM_HTTP_MAX_BODY_BYTES
-});
-
-console.log(started.url);
-```
-
-The same exports are also available from the root `pactium` entry point for hosts that centralize imports.
-
-### HTTP Routes
-
-All non-`GET` routes accept JSON and return JSON. The adapter is intended to sit behind host-owned authentication, authorization, and transport security when exposed beyond localhost.
-
-| Route | Method | Core call |
-| --- | --- | --- |
-| `/health` | `GET` | Health check without data directory disclosure |
-| `/doctor` | `GET` | `pactium.doctor()` |
-| `/protocols` | `GET` | `pactium.protocolCatalog()` |
-| `/intents` | `POST` | `pactium.beginOperationIntent(body)` |
-| `/intents/lookup` | `POST` | `pactium.lookupOpenIntent(body.intentId)` |
-| `/intents/:intentId` | `GET` | `pactium.lookupOpenIntent(intentId)` |
-| `/outcomes` | `POST` | `pactium.appendOperationOutcome(body)` |
-| `/outcomes/lookup` | `POST` | `pactium.lookupOutcome(body.intentId)` |
-| `/outcomes/:intentId` | `GET` | `pactium.lookupOutcome(intentId)` |
-| `/operations` | `POST` | `pactium.recordOperation(body)` |
-| `/verify/envelope` | `POST` | `pactium.verifyEnvelope(envelope, options)` |
-| `/verify/bundle` | `POST` | `verifyProofBundle(bundle, options)` |
-| `/bundles/export` | `POST` | `pactium.exportProofBundle(envelopeOrId, options)` |
-| `/workspaces/projection` | `POST` | `pactium.getWorkspaceProjection(body.workspaceId)` |
-| `/workspaces/:workspaceId/projection` | `GET` | `pactium.getWorkspaceProjection(workspaceId)` |
-| `/workspaces/membership` | `POST` | `pactium.proveWorkspaceMembership(body)` |
-| `/cursors/ledger` | `POST` | `pactium.getLedgerCursor(body)` |
-| `/cursors/workspace` | `POST` | `pactium.getWorkspaceCursor(body)` |
-| `/cursors/verify` | `POST` | `pactium.verifyCursor(body.cursor, body.context)` |
-| `/append-conditions` | `POST` | `pactium.createAppendCondition(body)` |
-| `/trusted-heads/advance` | `POST` | `pactium.advanceTrustedHead(body)` |
-| `/repair/plan` | `POST` | `pactium.planRecovery(body)` |
-| `/maintenance/tasks/plan` | `POST` | `createMaintenanceTaskEngine({ pactium }).planTask(body.taskType, body.input)` |
-| `/maintenance/tasks/run` | `POST` | `createMaintenanceTaskEngine({ pactium }).runTask(body)` |
-| `/extensions` | `POST` | `pactium.createExtension(body)` |
-| `/envelopes` | `POST` | `pactium.storeEnvelope(body)` |
-
-Envelope and bundle verification routes accept either the object directly or a wrapper:
-
-```json
-{
-  "envelope": { "...": "..." },
-  "options": { "requireAllProofs": true }
-}
-```
-
-Bundle export accepts `{ "envelope": ... }`, `{ "envelopeId": "..." }`, `{ "id": "..." }`, or a JSON string envelope id.
+- `pactium verify-envelope <envelope.json>` — verifies a `pactium.proof-envelope` JSON file without any database or HTTP server.
+- `pactium verify-bundle <bundle.json>` — verifies a portable `pactium.proof-bundle.indexed` JSON file without any database or HTTP server.
 
 ---
 
@@ -814,20 +708,16 @@ All public types are exported from the package entry points:
 import type {
   PactiumCanonicalValue,
   PactiumRecord,
-  PactiumDataDirOptions,
-  PactiumStoragePort,
+  PactiumBlockReader,
+  PactiumBlockStore,
+  PactiumIndexProofContext,
   PactiumLedgerHead,
   PactiumProofEnvelope,
   PactiumVerificationFailure,
   PactiumVerificationResult,
   PactiumProofBundle,
-  PactiumProofBundleVerificationResult,
   PactiumIndexScanOptions,
   PactiumIndexEngine,
-  PactiumLedgerPageOptions,
-  PactiumLedgerPage,
-  PactiumLedger,
-  PactiumCore,
   PactiumProofOptions,
   PactiumProofVerificationOptions,
   PactiumProofBundleVerificationOptions,

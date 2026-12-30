@@ -353,19 +353,19 @@ This is the first public release of Pactium as a proof-first protocol substrate.
 - Ed25519 signing support for Ledger Heads
 - Signed head verification with verifier manifest validation
 
-[0.8.5]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.8.5
-[0.8.4]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.8.4
-[0.8.3]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.8.3
-[0.8.2]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.8.2
-[0.8.1]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.8.1
-[0.8.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.8.0
-[0.7.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.7.0
-[0.6.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.6.0
-[0.5.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.5.0
-[0.4.1]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.4.1
-[0.4.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.4.0
-[0.3.1]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.3.1
-[0.3.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.3.0
-[0.2.2]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.2.2
-[0.2.1]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.2.1
-[0.2.0]: https://github.com/Meshrix-Platform/Pactium/releases/tag/v0.2.0
+[0.8.5]: https://github.com/Sublica/Pactium/releases/tag/v0.8.5
+[0.8.4]: https://github.com/Sublica/Pactium/releases/tag/v0.8.4
+[0.8.3]: https://github.com/Sublica/Pactium/releases/tag/v0.8.3
+[0.8.2]: https://github.com/Sublica/Pactium/releases/tag/v0.8.2
+[0.8.1]: https://github.com/Sublica/Pactium/releases/tag/v0.8.1
+[0.8.0]: https://github.com/Sublica/Pactium/releases/tag/v0.8.0
+[0.7.0]: https://github.com/Sublica/Pactium/releases/tag/v0.7.0
+[0.6.0]: https://github.com/Sublica/Pactium/releases/tag/v0.6.0
+[0.5.0]: https://github.com/Sublica/Pactium/releases/tag/v0.5.0
+[0.4.1]: https://github.com/Sublica/Pactium/releases/tag/v0.4.1
+[0.4.0]: https://github.com/Sublica/Pactium/releases/tag/v0.4.0
+[0.3.1]: https://github.com/Sublica/Pactium/releases/tag/v0.3.1
+[0.3.0]: https://github.com/Sublica/Pactium/releases/tag/v0.3.0
+[0.2.2]: https://github.com/Sublica/Pactium/releases/tag/v0.2.2
+[0.2.1]: https://github.com/Sublica/Pactium/releases/tag/v0.2.1
+[0.2.0]: https://github.com/Sublica/Pactium/releases/tag/v0.2.0
