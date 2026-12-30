@@ -47,7 +47,7 @@ npm run verify:release
 
 The release gate must include:
 
-- hygiene checks;
+- TypeScript compilation and type checking;
 - coverage-enforced tests;
 - protocol proof vectors and regression snapshots;
 - seeded property tests;

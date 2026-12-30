@@ -6,9 +6,9 @@ Pactium keeps a deliberately small tooling surface. Tools exist only when they s
 
 | Surface | Kept tool | Purpose |
 | --- | --- | --- |
-| Package scripts | `start`, `release:prepare`, `docs:sync-version`, `test`, `test:coverage`, `verify`, `verify:core`, `verify:docs:versions`, `verify:hygiene`, `verify:protocol:gates`, `verify:package:contents`, `verify:release:readiness`, `verify:release`, `pack:dry-run`, `publish:dry-run` | Development, one-command release file preparation, published-doc version sync, coverage, protocol gates, package-content checks, release readiness, package dry run, and publish dry run. |
+| Package scripts | `build`, `typecheck`, `release:prepare`, `docs:sync-version`, `test`, `test:coverage`, `verify`, `verify:core`, `verify:docs:versions`, `verify:protocol:gates`, `verify:package:contents`, `verify:release:readiness`, `verify:release`, `pack:dry-run`, `publish:dry-run` | Build, typecheck, one-command release file preparation, published-doc version sync, coverage, protocol gates, package-content checks, release readiness, package dry run, and publish dry run. |
 | CLI | `bin/pactium.mjs` | Offline zero-database `verify-envelope` and `verify-bundle` CLI. |
-| Release scripts | `scripts/prepare-release.mjs`, `scripts/run-source-coverage.mjs`, `scripts/update-published-doc-versions.mjs`, `scripts/verify-pactium-hygiene.mjs`, `scripts/verify-protocol-gates.mjs`, `scripts/verify-package-contents.mjs`, `scripts/verify-publish-dry-run.mjs`, `scripts/verify-release-readiness.mjs` | One-command release file preparation, deterministic unique-range source coverage, published-doc version sync, hygiene scanning, protocol fixtures/properties/pressure gates, package content checks, publish-dry-run checks, and release closure checks. |
+| Release scripts | `scripts/generate-protocol-vectors.mjs`, `scripts/prepare-release.mjs`, `scripts/run-source-coverage.mjs`, `scripts/update-published-doc-versions.mjs`, `scripts/verify-protocol-gates.mjs`, `scripts/verify-package-contents.mjs`, `scripts/verify-publish-dry-run.mjs`, `scripts/verify-release-readiness.mjs` | Protocol vector generation, one-command release file preparation, deterministic unique-range source coverage, published-doc version sync, protocol fixtures/properties/pressure gates, package content checks, publish-dry-run checks, and release closure checks. |
 | GitHub Actions | `.github/workflows/ci.yml`, `.github/workflows/publish.yml` | Matrix release-gate CI and trusted-publishing npm release workflow. |
 | Public package exports | `.`, `./package.json` | Zero-I/O pure TypeScript protocol/proof library and package metadata. |
 
@@ -28,9 +28,7 @@ Runtime product skills, Tool Management registries, and KnowledgeSkill catalogs 
 
 - package scripts, `bin`, `exports`, `publishConfig`, and packaged files must match the current Pactium surface;
 - root `AGENT.md` must remain the single in-repository agent entry;
-- only `bin/pactium.mjs`, `scripts/prepare-release.mjs`, `scripts/run-source-coverage.mjs`, `scripts/update-published-doc-versions.mjs`, and the five verification scripts may exist under `bin/` and `scripts/`;
-- project-local agent skills and unrelated tool registries are rejected;
-- version-organized entrypoints, scripts, fixtures, and tooling names are rejected;
+- only `bin/pactium.mjs`, `scripts/generate-protocol-vectors.mjs`, `scripts/prepare-release.mjs`, `scripts/run-source-coverage.mjs`, `scripts/update-published-doc-versions.mjs`, and the four verification scripts may exist under `bin/` and `scripts/`;
 - npm package contents must exclude process docs, agent maintenance docs, release tooling, tests, build outputs, binary caches, and compressed archives;
 - package-facing docs may link to unpublished process documents only through GitHub URLs, never as npm-package-relative links;
 - maintained docs must describe implemented behavior and map durable claims to code and ADRs.

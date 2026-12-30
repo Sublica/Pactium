@@ -99,8 +99,8 @@ Start by reading the maintained docs for the area:
 ### 4. Verify locally
 
 ```bash
-# Quick check (hygiene only)
-npm run verify:hygiene
+# Quick typecheck
+npm run typecheck
 
 # Coverage-enforced tests
 npm run test:coverage

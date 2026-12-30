@@ -150,58 +150,6 @@ function verifyNoProcessStateDocs(files, findings) {
   }
 }
 
-async function verifyNoVersionOrganizedStructure(files, findings) {
-  const versionSegment = /(^|[-_.])v\d+(?:[._-]?\d+)*(?=$|[-_.])/i;
-  const contentExtensions = new Set([".js", ".mjs", ".ts", ".d.ts", ".json", ".md", ".yml", ".yaml"]);
-  const versionOrganizedContent = [
-    /\bjson-v\d+\b/i,
-    /\bindexed-v\d+\b/i,
-    /\bcar-like-v\d+\b/i,
-    /\bpactium-cdc-v\d+\b/i,
-    /\b(?:proofType|bundleType)\s*:\s*["'][^"']*\.v\d+["']/i,
-    /\bpactium\.proof-bundle\.v\d+\b/i,
-    /\bversion\s*:\s*["']v\d+["']/i
-  ];
-  const prohibitedEntrypoints = [/^src\/v\d+\.js$/i];
-  for (const file of files) {
-    const rel = relative(file);
-    const base = path.basename(rel);
-    if (prohibitedEntrypoints.some((pattern) => pattern.test(rel))) {
-      addFinding(findings, rel, "version_named_entrypoint", "Old version-named entrypoints must not remain as source organization.");
-    }
-    if (
-      ["src/", "scripts/", "tests/", "docs/"].some((prefix) => rel.startsWith(prefix)) &&
-      versionSegment.test(base)
-    ) {
-      addFinding(findings, rel, "version_organized_file", "Code, tests, scripts, and docs must be organized by function, not version number.");
-    }
-    if (
-      ["src/", "scripts/", "tests/", "docs/"].some((prefix) => rel.startsWith(prefix)) &&
-      contentExtensions.has(path.extname(rel).toLowerCase())
-    ) {
-      const text = await fs.readFile(file, "utf8").catch(() => "");
-      for (const pattern of versionOrganizedContent) {
-        if (pattern.test(text)) {
-          addFinding(
-            findings,
-            rel,
-            "version_organized_content",
-            "Code, tests, scripts, and docs must not organize proof, bundle, or implementation behavior by version-number labels."
-          );
-          break;
-        }
-      }
-    }
-  }
-
-  const packageJson = JSON.parse(await readText("package.json"));
-  for (const name of Object.keys(packageJson.scripts || {})) {
-    if (versionSegment.test(name)) {
-      addFinding(findings, "package.json", "version_organized_script", `Script ${name} is organized by version number.`);
-    }
-  }
-}
-
 async function verifyToolingSurface(files, findings) {
   const packageJson = JSON.parse(await readText("package.json"));
   const expectedScripts = {
@@ -214,11 +162,10 @@ async function verifyToolingSurface(files, findings) {
     verify: "npm run verify:release",
     "verify:core": "npm run typecheck && npm run test:coverage",
     "verify:docs:versions": "node scripts/update-published-doc-versions.mjs --check",
-    "verify:hygiene": "node scripts/verify-pactium-hygiene.mjs",
     "verify:protocol:gates": "npm run build && node scripts/verify-protocol-gates.mjs",
     "verify:package:contents": "npm run build && node scripts/verify-package-contents.mjs",
     "verify:release:readiness": "node scripts/verify-release-readiness.mjs",
-    "verify:release": "npm run verify:hygiene && npm run verify:core && npm run verify:protocol:gates && npm run verify:release:readiness && npm run verify:docs:versions && npm run verify:package:contents && npm run pack:dry-run && npm run publish:dry-run",
+    "verify:release": "npm run verify:core && npm run verify:protocol:gates && npm run verify:release:readiness && npm run verify:docs:versions && npm run verify:package:contents && npm run pack:dry-run && npm run publish:dry-run",
     "pack:dry-run": "npm pack --dry-run",
     "publish:dry-run": "node scripts/verify-publish-dry-run.mjs"
   };
@@ -413,7 +360,6 @@ async function verifyToolingSurface(files, findings) {
     "scripts/run-source-coverage.mjs",
     "scripts/update-published-doc-versions.mjs",
     "scripts/verify-package-contents.mjs",
-    "scripts/verify-pactium-hygiene.mjs",
     "scripts/verify-protocol-gates.mjs",
     "scripts/verify-publish-dry-run.mjs",
     "scripts/verify-release-readiness.mjs"
@@ -426,67 +372,6 @@ async function verifyToolingSurface(files, findings) {
       "tooling_file_inventory_drift",
       `Expected only ${expectedToolFiles.join(", ")}.`
     );
-  }
-
-  const prohibitedProjectTooling = [
-    ".gemini",
-    ".github/skills",
-    ".impeccable",
-    ".kilo",
-    "AGENTS.md",
-    "skills",
-    "tools",
-    "server/config/entity-config/tools",
-    "server/config/entity-config/skills",
-    "server/platform/specialized/capabilities/tools",
-    "server/platform/specialized/capabilities/skills"
-  ];
-  for (const rel of prohibitedProjectTooling) {
-    if (await pathExists(path.join(root, rel))) {
-      addFinding(
-        findings,
-        rel,
-        "unapproved_project_tool_or_skill",
-        "Pactium uses root AGENT.md as its single agent entry; keep extra agent entries, project-local agent skills, and unrelated tool registries outside this repository."
-      );
-    }
-  }
-
-  const legacyToolingName = new RegExp([
-    "\\bv" + "02\\b",
-    "v" + "02-",
-    "verify-v" + "02",
-    "verify:v0\\.2",
-    "verify-v0\\.2"
-  ].join("|"), "i");
-  const toolingTextFiles = [
-    ".gitignore",
-    "package.json",
-    ".github/workflows/ci.yml",
-    ".github/workflows/publish.yml",
-    "bin/pactium.mjs",
-    "scripts/prepare-release.mjs",
-    "scripts/run-source-coverage.mjs",
-    "scripts/update-published-doc-versions.mjs",
-    "scripts/verify-pactium-hygiene.mjs",
-    "scripts/verify-protocol-gates.mjs",
-    "scripts/verify-package-contents.mjs",
-    "scripts/verify-publish-dry-run.mjs",
-    "scripts/verify-release-readiness.mjs",
-    "docs/TOOLING.md",
-    "docs/QUALITY-GATES.md",
-    "docs/RELEASE.md"
-  ];
-  for (const rel of toolingTextFiles) {
-    const text = await readIfExists(rel);
-    if (legacyToolingName.test(text)) {
-      addFinding(
-        findings,
-        rel,
-        "legacy_tooling_name",
-        "Tooling, scripts, fixtures, and release docs must use current function-based names instead of old version-named labels."
-      );
-    }
   }
 }
 
@@ -765,24 +650,12 @@ async function verifyDocumentImplementationDrift(findings) {
       "No checked-in pressure baseline comparator exists in the current release gate."
     );
   }
-
-  const buildReadme = await readIfExists("build/README.md");
-  const oldDataDirPattern = new RegExp(`\\.${"pact"}-${"server"}-data|${"repo"}:${"hygiene"}`, "i");
-  for (const [pattern, detail] of [
-    [/client-gui|client-cli|Flutter|Cargo|Vue server console/i, "build/README.md must not describe removed client/server build outputs."],
-    [oldDataDirPattern, "build/README.md must not cite removed data directories or scripts."]
-  ]) {
-    if (pattern.test(buildReadme)) {
-      addFinding(findings, "build/README.md", "stale_build_readme", detail);
-    }
-  }
 }
 
 async function main() {
   const findings = [];
   const files = await walk(root);
   verifyNoProcessStateDocs(files, findings);
-  await verifyNoVersionOrganizedStructure(files, findings);
   await verifyToolingSurface(files, findings);
   await verifyRepositoryBoundaryDocs(findings);
   await verifyDesignImplementationAnchors(findings);

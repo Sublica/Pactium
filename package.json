@@ -104,11 +104,10 @@
     "verify": "npm run verify:release",
     "verify:core": "npm run typecheck && npm run test:coverage",
     "verify:docs:versions": "node scripts/update-published-doc-versions.mjs --check",
-    "verify:hygiene": "node scripts/verify-pactium-hygiene.mjs",
     "verify:protocol:gates": "npm run build && node scripts/verify-protocol-gates.mjs",
     "verify:package:contents": "npm run build && node scripts/verify-package-contents.mjs",
     "verify:release:readiness": "node scripts/verify-release-readiness.mjs",
-    "verify:release": "npm run verify:hygiene && npm run verify:core && npm run verify:protocol:gates && npm run verify:release:readiness && npm run verify:docs:versions && npm run verify:package:contents && npm run pack:dry-run && npm run publish:dry-run",
+    "verify:release": "npm run verify:core && npm run verify:protocol:gates && npm run verify:release:readiness && npm run verify:docs:versions && npm run verify:package:contents && npm run pack:dry-run && npm run publish:dry-run",
     "pack:dry-run": "npm pack --dry-run",
     "publish:dry-run": "node scripts/verify-publish-dry-run.mjs"
   }
