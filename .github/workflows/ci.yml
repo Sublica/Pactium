@@ -23,7 +23,7 @@ jobs:
       # Node 24 and 26 bundle npm >= 11.5.1 natively and require no upgrade.
       # Node 22 bundles npm 10, which refuses on devEngines.packageManager before
       # self-upgrade; install an exact pinned npm release outside the tree for
-      # Node 22 only. publish.yml's verify job uses the same step — keep both aligned.
+      # Node 22 only. release.yml's verify job uses the same step — keep both aligned.
       - if: matrix.node-version == 22
         run: cd "$RUNNER_TEMP" && npm install -g npm@11.21.3
       - run: npm ci

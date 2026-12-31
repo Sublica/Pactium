@@ -506,7 +506,7 @@ async function verifyRepositoryBoundaryDocs(findings) {
 async function verifyNodeLtsMatrix(findings) {
   const packageJson = JSON.parse(await readText("package.json"));
   const workflow = await readText(".github/workflows/ci.yml");
-  const publishWorkflow = await readText(".github/workflows/publish.yml");
+  const publishWorkflow = await readText(".github/workflows/release.yml");
   const releaseRules = await readText("docs/RELEASE.md");
   const supported = ["22", "24", "26"];
   for (const major of supported) {
@@ -519,7 +519,7 @@ async function verifyNodeLtsMatrix(findings) {
       addFinding(findings, ".github/workflows/ci.yml", "missing_lts_ci_gate", `Node.js ${major} is missing from the CI release matrix.`);
     }
     if (!new RegExp(`\\b${major}\\b`).test(publishWorkflow)) {
-      addFinding(findings, ".github/workflows/publish.yml", "missing_lts_publish_gate", `Node.js ${major} is missing from the publish workflow verification matrix.`);
+      addFinding(findings, ".github/workflows/release.yml", "missing_lts_publish_gate", `Node.js ${major} is missing from the release workflow verification matrix.`);
     }
     if (!new RegExp(`\\b${major}\\b`).test(releaseRules)) {
       addFinding(findings, "docs/RELEASE.md", "missing_lts_release_doc", `Node.js ${major} is missing from release rules.`);
@@ -538,7 +538,7 @@ async function verifyNodeLtsMatrix(findings) {
 }
 
 async function verifyPublishWorkflow(findings) {
-  const workflow = stripYamlComments(await readText(".github/workflows/publish.yml"));
+  const workflow = stripYamlComments(await readText(".github/workflows/release.yml"));
   const requiredPatterns = [
     [/release-source:/, "missing_stable_publish_source_job"],
     [/Manual publish dispatch must use the stable branch/, "missing_stable_manual_publish_gate"],
@@ -553,23 +553,23 @@ async function verifyPublishWorkflow(findings) {
   ];
   for (const [pattern, reason] of requiredPatterns) {
     if (!pattern.test(workflow)) {
-      addFinding(findings, ".github/workflows/publish.yml", reason, "Publish workflow must use npm Trusted Publishing with provenance after the release gate passes.");
+      addFinding(findings, ".github/workflows/release.yml", reason, "Release workflow must use npm Trusted Publishing with provenance after the release gate passes.");
     }
   }
   if (/npm@latest\b/i.test(workflow)) {
     addFinding(
       findings,
-      ".github/workflows/publish.yml",
+      ".github/workflows/release.yml",
       "mutable_npm_cli_install",
-      "Publish workflow must pin an exact npm version rather than installing mutable npm@latest."
+      "Release workflow must pin an exact npm version rather than installing mutable npm@latest."
     );
   }
   if (/NODE_AUTH_TOKEN|NPM_TOKEN|_authToken/i.test(workflow)) {
     addFinding(
       findings,
-      ".github/workflows/publish.yml",
+      ".github/workflows/release.yml",
       "long_lived_publish_token",
-      "Publish workflow must use GitHub OIDC trusted publishing, not a long-lived npm token."
+      "Release workflow must use GitHub OIDC trusted publishing, not a long-lived npm token."
     );
   }
 }
